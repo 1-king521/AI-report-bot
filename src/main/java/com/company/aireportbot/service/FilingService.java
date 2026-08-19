@@ -1,0 +1,152 @@
+package com.company.aireportbot.service;
+
+import com.company.aireportbot.domain.EmployeeProfile;
+import com.company.aireportbot.domain.NotificationStatus;
+import com.company.aireportbot.domain.NotifyStatus;
+import com.company.aireportbot.domain.SendResult;
+import com.company.aireportbot.domain.UserSummary;
+import com.company.aireportbot.entity.ConversationSession;
+import com.company.aireportbot.entity.FilingRecord;
+import com.company.aireportbot.entity.NotificationRecord;
+import com.company.aireportbot.integration.OrganizationDirectory;
+import com.company.aireportbot.integration.RobotGateway;
+import com.company.aireportbot.repository.FilingRecordRepository;
+import com.company.aireportbot.repository.NotificationRecordRepository;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+
+@Service
+public class FilingService {
+
+    private final FilingRecordRepository filingRepository;
+    private final NotificationRecordRepository notificationRepository;
+    private final OrganizationDirectory organizationDirectory;
+    private final RobotGateway robotGateway;
+
+    public FilingService(FilingRecordRepository filingRepository,
+                         NotificationRecordRepository notificationRepository,
+                         OrganizationDirectory organizationDirectory,
+                         RobotGateway robotGateway) {
+        this.filingRepository = filingRepository;
+        this.notificationRepository = notificationRepository;
+        this.organizationDirectory = organizationDirectory;
+        this.robotGateway = robotGateway;
+    }
+
+    @Transactional
+    public FilingRegistrationResult register(ConversationSession session) {
+        EmployeeProfile employee = organizationDirectory.resolveEmployee(session.getUserId());
+        List<UserSummary> supervisors = organizationDirectory.resolveSupervisors(employee);
+        FilingRecord filing = filingRepository.save(new FilingRecord(
+                nextFilingNo(), employee, session.getAiTool(), session.getPurpose()));
+
+        if (supervisors.isEmpty()) {
+            filing.updateNotifyStatus(NotifyStatus.NO_RECIPIENT);
+            return new FilingRegistrationResult(filing, List.of(), 0);
+        }
+
+        List<String> names = new ArrayList<>();
+        long successes = 0;
+        for (UserSummary supervisor : supervisors) {
+            names.add(supervisor.name());
+            NotificationRecord notification = notificationRepository.save(
+                    new NotificationRecord(filing.getId(), supervisor));
+            SendResult result = robotGateway.sendSingleChat(supervisor.userId(), supervisorMessage(filing));
+            notification.applyResult(result);
+            if (result.success()) successes++;
+        }
+        filing.updateNotifyStatus(successes == supervisors.size()
+                ? NotifyStatus.SUCCESS
+                : successes == 0 ? NotifyStatus.FAILED : NotifyStatus.PARTIAL_FAILURE);
+        return new FilingRegistrationResult(filing, names, successes);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<FilingRecord> search(String reporterName, String departmentName, NotifyStatus status,
+                                     LocalDate startDate, LocalDate endDate, Pageable pageable) {
+        Specification<FilingRecord> spec = Specification.where(null);
+        if (StringUtils.hasText(reporterName)) {
+            spec = spec.and((root, query, cb) -> cb.like(root.get("reporterName"), "%" + reporterName.trim() + "%"));
+        }
+        if (StringUtils.hasText(departmentName)) {
+            spec = spec.and((root, query, cb) -> cb.like(root.get("departmentName"), "%" + departmentName.trim() + "%"));
+        }
+        if (status != null) {
+            spec = spec.and((root, query, cb) -> cb.equal(root.get("notifyStatus"), status));
+        }
+        if (startDate != null) {
+            spec = spec.and((root, query, cb) -> cb.greaterThanOrEqualTo(root.get("filingTime"), startDate.atStartOfDay()));
+        }
+        if (endDate != null) {
+            spec = spec.and((root, query, cb) -> cb.lessThanOrEqualTo(root.get("filingTime"), endDate.atTime(LocalTime.MAX)));
+        }
+        return filingRepository.findAll(spec, pageable);
+    }
+
+    @Transactional(readOnly = true)
+    public FilingRecord requireById(Long id) {
+        return filingRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Filing record not found: " + id));
+    }
+
+    @Transactional(readOnly = true)
+    public List<NotificationRecord> notifications(Long filingId) {
+        return notificationRepository.findByFilingIdOrderByIdAsc(filingId);
+    }
+
+    @Transactional
+    public NotificationRecord retryNotification(Long id) {
+        NotificationRecord record = notificationRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Notification not found: " + id));
+        FilingRecord filing = requireById(record.getFilingId());
+        SendResult result = robotGateway.sendSingleChat(record.getReceiverId(), supervisorMessage(filing));
+        record.applyResult(result);
+        refreshFilingNotifyStatus(filing);
+        return record;
+    }
+
+    @Transactional
+    public void retryFailedNotifications(int maxRetryCount) {
+        List<NotificationRecord> failed = notificationRepository
+                .findTop100ByStatusAndRetryCountLessThanOrderByIdAsc(NotificationStatus.FAILED, maxRetryCount);
+        failed.forEach(record -> retryNotification(record.getId()));
+    }
+
+    private void refreshFilingNotifyStatus(FilingRecord filing) {
+        List<NotificationRecord> all = notificationRepository.findByFilingIdOrderByIdAsc(filing.getId());
+        long success = all.stream().filter(n -> n.getStatus() == NotificationStatus.SUCCESS).count();
+        filing.updateNotifyStatus(success == all.size()
+                ? NotifyStatus.SUCCESS
+                : success == 0 ? NotifyStatus.FAILED : NotifyStatus.PARTIAL_FAILURE);
+    }
+
+    private String nextFilingNo() {
+        String time = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+        String suffix = UUID.randomUUID().toString().substring(0, 4).toUpperCase(Locale.ROOT);
+        return "AI-" + time + "-" + suffix;
+    }
+
+    private String supervisorMessage(FilingRecord filing) {
+        return "AI 使用报备通知\n"
+                + "报备编号：" + filing.getFilingNo() + "\n"
+                + "报备人：" + filing.getReporterName() + "\n"
+                + "部门：" + (filing.getDepartmentName() == null ? "未获取" : filing.getDepartmentName()) + "\n"
+                + "AI 工具：" + filing.getAiTool() + "\n"
+                + "使用事项：" + filing.getPurpose() + "\n"
+                + "报备时间：" + filing.getFilingTime().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+    }
+}
+
