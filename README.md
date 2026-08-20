@@ -5,7 +5,9 @@
 ## 当前包含
 
 - 钉钉 Stream 消息接收（默认关闭，配置凭证后启用）
-- 固定对话：AI 工具 → 使用事项 → 确认/修改/取消
+- 自然语言报备：大模型自动提取 AI 工具和使用事项，用户确认后报备
+- 缺失信息引导：机器人仅追问缺少的报备字段，并支持修改/取消
+- 专用报备会话：用户首次与机器人交互即进入报备状态，无关内容只做引导、不写入草稿
 - 报备、会话、通知数据持久化
 - 钉钉通讯录主管逐级路由
 - 主管单聊通知
@@ -57,6 +59,30 @@ $env:DINGTALK_FALLBACK_SUPERVISORS="兜底管理员userId"
 不要把真实密钥写入 `application.yml`、Vue 项目或 Git。
 
 `DINGTALK_ROBOT_CODE` 通常与应用的 ClientID 相同，但请以钉钉开发者后台机器人配置页显示的 RobotCode 为准。应用还需要开通通讯录用户、部门读取权限以及机器人单聊消息权限。
+
+## 配置大模型
+
+大模型使用兼容 OpenAI Chat Completions 的接口。项目已创建本地独立配置文件
+`src/main/resources/application-llm.yml`（Git 已忽略），填写 `base-url`、`api-key`、`model`，然后将
+`enabled` 改为 `true`。GPT-5 系列建议设置 `api-mode: responses`；仅支持旧式
+Chat Completions 的网关可设置为 `chat-completions`。例如服务商接口为
+`https://example.com/v1/responses` 时，
+`base-url` 填写 `https://example.com/v1`。
+
+未启用、调用超时或响应格式异常时，机器人会明确提示识别失败，并且不会把本次消息
+写入报备草稿。真实 API Key 不要提交到 Git；生产环境建议通过部署系统生成该配置文件
+或注入外部配置。
+
+如果日志出现 `ResourceAccessException` / `Read timed out`，说明 TCP 连接已建立，
+但上游在 `llm.timeout` 内没有返回响应。先从运行应用的同一台机器检查地址和端口：
+
+```powershell
+Test-NetConnection 192.168.11.233 -Port 23000
+```
+
+确认网关实际支持的路径、模型名和 API 模式（`responses` 或 `chat-completions`）。
+`base-url` 应填写到 `/v1`，程序会自动追加对应路径；例如不要把 `/responses` 再写进
+`base-url`。模型首次加载或本地推理较慢时，将 `LLM_TIMEOUT` 调大，例如 `60s` 或 `120s`。
 
 ## 使用 PostgreSQL
 

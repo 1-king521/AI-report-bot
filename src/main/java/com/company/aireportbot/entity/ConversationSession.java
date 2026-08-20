@@ -53,10 +53,27 @@ public class ConversationSession {
         session.userId = userId;
         session.conversationId = conversationId;
         session.draftId = draftId;
-        session.state = ConversationState.WAITING_AI_TOOL;
+        session.state = ConversationState.WAITING_DETAILS;
         session.createdAt = LocalDateTime.now();
         session.updatedAt = session.createdAt;
         return session;
+    }
+
+    public void mergeDetails(String aiTool, String purpose) {
+        if (aiTool != null && !aiTool.isBlank()) {
+            this.aiTool = aiTool.trim();
+        }
+        if (purpose != null && !purpose.isBlank()) {
+            this.purpose = purpose.trim();
+        }
+        this.state = this.aiTool == null
+                ? ConversationState.WAITING_AI_TOOL
+                : this.purpose == null ? ConversationState.WAITING_PURPOSE : ConversationState.WAITING_CONFIRMATION;
+        touch();
+    }
+
+    public boolean isComplete() {
+        return aiTool != null && !aiTool.isBlank() && purpose != null && !purpose.isBlank();
     }
 
     public void captureAiTool(String aiTool) {
@@ -74,7 +91,7 @@ public class ConversationSession {
     public void restart() {
         this.aiTool = null;
         this.purpose = null;
-        this.state = ConversationState.WAITING_AI_TOOL;
+        this.state = ConversationState.WAITING_DETAILS;
         touch();
     }
 
@@ -92,4 +109,3 @@ public class ConversationSession {
     public LocalDateTime getCreatedAt() { return createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }
 }
-
