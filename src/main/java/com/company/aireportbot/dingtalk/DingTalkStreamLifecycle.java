@@ -3,6 +3,8 @@ package com.company.aireportbot.dingtalk;
 import com.alibaba.fastjson2.JSONObject;
 import com.company.aireportbot.config.DingTalkProperties;
 import com.company.aireportbot.service.ConversationService;
+import com.company.aireportbot.domain.IncomingFile;
+import com.company.aireportbot.domain.IncomingMessage;
 import com.dingtalk.open.app.api.OpenDingTalkClient;
 import com.dingtalk.open.app.api.OpenDingTalkStreamClientBuilder;
 import com.dingtalk.open.app.api.callback.OpenDingTalkCallbackListener;
@@ -13,6 +15,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
+
+import java.util.List;
 
 @Component
 @ConditionalOnProperty(prefix = "dingtalk", name = "enabled", havingValue = "true")
@@ -81,16 +85,36 @@ public class DingTalkStreamLifecycle implements SmartLifecycle {
             String sessionWebhook = request.getString("sessionWebhook");
             JSONObject text = request.getJSONObject("text");
             String content = text == null ? null : text.getString("content");
-            if (!StringUtils.hasText(userId) || !StringUtils.hasText(content)) {
+            IncomingFile file = parseFile(request);
+            if (!StringUtils.hasText(userId) || (!StringUtils.hasText(content) && file == null)) {
                 log.warn("Ignored DingTalk message without senderStaffId or text: {}", request.toJSONString());
                 return new JSONObject();
             }
             try {
-                conversationService.handleIncoming(userId, conversationId, sessionWebhook, content);
+                conversationService.handleIncoming(userId, conversationId, sessionWebhook,
+                        new IncomingMessage(content, List.of(), file));
             } catch (RuntimeException ex) {
                 log.error("Failed to handle DingTalk message from {}", userId, ex);
             }
             return new JSONObject();
+        }
+
+        private IncomingFile parseFile(JSONObject request) {
+            if (!"file".equalsIgnoreCase(request.getString("msgtype"))) return null;
+            Object rawContent = request.get("content");
+            JSONObject source = rawContent instanceof JSONObject value ? value : null;
+            if (source == null) {
+                Object rawFile = request.get("file");
+                source = rawFile instanceof JSONObject value ? value : null;
+            }
+            if (source == null) return null;
+            String fileName = source.getString("fileName");
+            if (!StringUtils.hasText(fileName)) fileName = source.getString("filename");
+            String downloadCode = source.getString("downloadCode");
+            String mediaId = source.getString("mediaId");
+            if (!StringUtils.hasText(fileName) && !StringUtils.hasText(downloadCode) && !StringUtils.hasText(mediaId)) return null;
+            return new IncomingFile(StringUtils.hasText(fileName) ? fileName : "未命名附件", downloadCode, mediaId,
+                    source.getString("fileType"), source.getLong("fileSize"));
         }
     }
 }

@@ -5,6 +5,6 @@ public enum NotifyStatus {
     SUCCESS,
     PARTIAL_FAILURE,
     FAILED,
-    NO_RECIPIENT
+    NO_RECIPIENT,
+    NOT_REQUIRED
 }
-

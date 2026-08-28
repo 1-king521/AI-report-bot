@@ -130,6 +130,11 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .block-title { display: flex; align-items: center; gap: 8px; color: #436153; }
 .block-title h3 { margin: 0; color: #2c3733; font-size: 14px; font-weight: 650; }
 .purpose-content { margin: 14px 0 0; color: #505c57; font-size: 13px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.risk-answer-list { display: grid; gap: 8px; margin: 14px 0 0; }
+.risk-answer-list div { display: flex; justify-content: space-between; gap: 16px; border-bottom: 1px solid #edf0ee; padding: 8px 0; }
+.risk-answer-list dt, .risk-answer-list dd { margin: 0; font-size: 13px; }
+.risk-answer-list dt { color: #68736e; }
+.risk-answer-list dd { color: #36413d; font-weight: 600; }
 .block-heading-row { display: flex; align-items: center; justify-content: space-between; }
 .block-heading-row > span { color: #8a9490; font-size: 11px; }
 .notification-list { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }

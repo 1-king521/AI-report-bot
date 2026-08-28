@@ -6,6 +6,7 @@ export const filingStatusMeta: Record<NotifyStatus, { label: string; tone: strin
   PARTIAL_FAILURE: { label: '部分失败', tone: 'warning' },
   FAILED: { label: '通知失败', tone: 'danger' },
   NO_RECIPIENT: { label: '无接收人', tone: 'neutral' },
+  NOT_REQUIRED: { label: '无需通知', tone: 'neutral' },
 }
 
 export const notificationStatusMeta: Record<NotificationStatus, { label: string; tone: string }> = {

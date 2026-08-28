@@ -4,8 +4,11 @@ export type NotifyStatus =
   | 'PARTIAL_FAILURE'
   | 'FAILED'
   | 'NO_RECIPIENT'
+  | 'NOT_REQUIRED'
 
 export type NotificationStatus = 'PENDING' | 'SUCCESS' | 'FAILED'
+export type RiskLevel = 'GENERAL' | 'HIGH'
+export type OaStatus = 'NOT_REQUIRED' | 'NOT_CONFIGURED' | 'PENDING' | 'CREATE_FAILED'
 
 export interface Filing {
   id: number
@@ -16,6 +19,18 @@ export interface Filing {
   departmentName: string | null
   aiTool: string
   purpose: string
+  usageScenario: string | null
+  riskQ1: boolean
+  riskQ2: boolean
+  riskQ3: boolean
+  riskQ4: boolean
+  riskQ5: boolean
+  riskSignalCount: number
+  riskLevel: RiskLevel
+  riskRuleVersion: string
+  oaStatus: OaStatus
+  oaProcessInstanceId: string | null
+  oaErrorMessage: string | null
   filingTime: string
   notifyStatus: NotifyStatus
 }
@@ -51,6 +66,7 @@ export interface FilingQuery {
   reporterName?: string
   departmentName?: string
   notifyStatus?: NotifyStatus | ''
+  riskLevel?: RiskLevel | ''
   startDate?: string
   endDate?: string
   page: number

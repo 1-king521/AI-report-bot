@@ -24,14 +24,16 @@ public class LlmAiUsageInterpreter implements AiUsageInterpreter {
     private static final Logger log = LoggerFactory.getLogger(LlmAiUsageInterpreter.class);
     private static final String SYSTEM_PROMPT = """
             你是企业 AI 使用报备机器人的信息提取器。用户一旦与机器人对话，就始终处于 AI 使用报备场景，
-            不需要再次表达“我要报备”。请判断本轮消息是否包含可用于报备的有效信息，并提取 AI 工具名称和使用事项。
+            不需要再次表达“我要报备”。请判断本轮消息是否包含可用于报备的有效信息，并提取 AI 工具名称、使用事项和使用场景。
             “我写了一篇报告”“整理了项目周报”等工作描述属于有效使用事项，即使本轮没有再次提到 AI；
             “用了豆包”“工具是 ChatGPT”等内容属于有效 AI 工具信息。
+            使用场景表示 AI 产出的应用范围或去向，例如公司内部使用、客户交付、对外公开发布、产品功能或教学培训。
+            使用事项描述“做了什么”，使用场景描述“用在哪里”；不要将两者混为一谈。
             问候、天气、闲聊、询问机器人身份等内容不是有效报备信息。
             结合已知字段理解用户是在补充缺失信息，但不要猜测用户未提供的工具或事项。
             只返回一个 JSON 对象，不要返回 Markdown 或解释：
-            {"reportableContent":true,"aiTool":"工具名称或null","purpose":"具体事项或null","confidence":0.0}
-            reportableContent 仅在本轮至少包含一个有效的 AI 工具或工作事项时为 true。
+            {"reportableContent":true,"aiTool":"工具名称或null","purpose":"具体事项或null","usageScenario":"应用场景或null","confidence":0.0}
+            reportableContent 仅在本轮至少包含一个有效的 AI 工具、工作事项或使用场景时为 true。
             purpose 应简洁、忠实于原意，不添加用户没有说过的事实。
             """;
 
@@ -49,13 +51,14 @@ public class LlmAiUsageInterpreter implements AiUsageInterpreter {
     }
 
     @Override
-    public Optional<AiUsageExtraction> interpret(String message, String knownAiTool, String knownPurpose) {
+    public Optional<AiUsageExtraction> interpret(String message, String knownAiTool, String knownPurpose,
+                                                 String knownUsageScenario) {
         if (!isConfigured()) {
             return Optional.empty();
         }
         try {
             //获取发送给大模型的提示词
-            Map<String, Object> request = requestBody(message, knownAiTool, knownPurpose);
+            Map<String, Object> request = requestBody(message, knownAiTool, knownPurpose, knownUsageScenario);
             RawLlmResponse rawResponse = restClient.post()
                     .uri(apiUrl())
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + properties.getApiKey())
@@ -104,6 +107,7 @@ public class LlmAiUsageInterpreter implements AiUsageInterpreter {
                     extracted.path("reportableContent").asBoolean(false),
                     nullableText(extracted.get("aiTool")),
                     nullableText(extracted.get("purpose")),
+                    nullableText(extracted.get("usageScenario")),
                     extracted.path("confidence").asDouble(0)
             ));
         } catch (Exception ex) {
@@ -157,8 +161,9 @@ public class LlmAiUsageInterpreter implements AiUsageInterpreter {
                 && StringUtils.hasText(properties.getModel());
     }
 
-    private Map<String, Object> requestBody(String message, String knownAiTool, String knownPurpose) {
-        String prompt = userPrompt(message, knownAiTool, knownPurpose);
+    private Map<String, Object> requestBody(String message, String knownAiTool, String knownPurpose,
+                                            String knownUsageScenario) {
+        String prompt = userPrompt(message, knownAiTool, knownPurpose, knownUsageScenario);
         if (isResponsesApi()) {
             return Map.of(
                     "model", properties.getModel(),
@@ -200,9 +205,10 @@ public class LlmAiUsageInterpreter implements AiUsageInterpreter {
         return "";
     }
 
-    private String userPrompt(String message, String knownAiTool, String knownPurpose) {
+    private String userPrompt(String message, String knownAiTool, String knownPurpose, String knownUsageScenario) {
         return "已知 AI 工具：" + valueOrMissing(knownAiTool)
                 + "\n已知使用事项：" + valueOrMissing(knownPurpose)
+                + "\n已知使用场景：" + valueOrMissing(knownUsageScenario)
                 + "\n用户本轮消息：" + message;
     }
 

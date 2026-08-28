@@ -38,7 +38,8 @@ public class WebConfig implements WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(adminKeyInterceptor).addPathPatterns("/api/**");
+        registry.addInterceptor(adminKeyInterceptor).addPathPatterns("/api/**")
+                .excludePathPatterns("/oa/attachments");
     }
 
     @Override
@@ -48,6 +49,10 @@ public class WebConfig implements WebMvcConfigurer {
                 .allowedMethods("GET", "POST", "OPTIONS")
                 .allowedHeaders("*")
                 .allowCredentials(false);
+        registry.addMapping("/oa/**")
+                .allowedOrigins(properties.getCorsAllowedOrigins().toArray(String[]::new))
+                .allowedMethods("GET", "POST", "OPTIONS")
+                .allowedHeaders("*")
+                .allowCredentials(false);
     }
 }
-

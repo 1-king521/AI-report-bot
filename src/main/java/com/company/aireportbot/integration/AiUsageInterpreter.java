@@ -5,5 +5,10 @@ import com.company.aireportbot.domain.AiUsageExtraction;
 import java.util.Optional;
 
 public interface AiUsageInterpreter {
-    Optional<AiUsageExtraction> interpret(String message, String knownAiTool, String knownPurpose);
+    default Optional<AiUsageExtraction> interpret(String message, String knownAiTool, String knownPurpose) {
+        return interpret(message, knownAiTool, knownPurpose, null);
+    }
+
+    Optional<AiUsageExtraction> interpret(String message, String knownAiTool, String knownPurpose,
+                                          String knownUsageScenario);
 }

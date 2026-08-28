@@ -24,10 +24,11 @@ import {
   fetchFilings,
   getApiSettings,
   retryNotification,
+  retryOa,
   saveApiSettings,
 } from './api'
 import { filingStatusMeta, notificationStatusMeta } from './status'
-import type { Filing, FilingDetail, FilingQuery, NotificationRecord, NotifyStatus } from './types'
+import type { Filing, FilingDetail, FilingQuery, NotificationRecord, NotifyStatus, RiskLevel } from './types'
 
 const DEFAULT_PAGE_SIZE = 20
 const filings = ref<Filing[]>([])
@@ -38,6 +39,7 @@ const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref<FilingDetail | null>(null)
 const retryingId = ref<number | null>(null)
+const retryingOa = ref(false)
 const settingsVisible = ref(false)
 const filtersExpanded = ref(false)
 const dateRange = ref<[string, string] | null>(null)
@@ -46,6 +48,7 @@ const query = reactive<FilingQuery>({
   reporterName: '',
   departmentName: '',
   notifyStatus: '',
+  riskLevel: '',
   startDate: '',
   endDate: '',
   page: 0,
@@ -59,7 +62,7 @@ const settingsForm = reactive({
 })
 
 const activeFilterCount = computed(() => {
-  return [query.reporterName, query.departmentName, query.notifyStatus, dateRange.value].filter(Boolean)
+  return [query.reporterName, query.departmentName, query.notifyStatus, query.riskLevel, dateRange.value].filter(Boolean)
     .length
 })
 
@@ -103,6 +106,7 @@ const resetFilters = () => {
   query.reporterName = ''
   query.departmentName = ''
   query.notifyStatus = ''
+  query.riskLevel = ''
   query.startDate = ''
   query.endDate = ''
   query.page = 0
@@ -164,6 +168,21 @@ const handleRetry = async (notification: NotificationRecord) => {
   }
 }
 
+const handleRetryOa = async () => {
+  if (!detail.value) return
+  retryingOa.value = true
+  try {
+    await retryOa(detail.value.filing.id)
+    detail.value = await fetchFilingDetail(detail.value.filing.id)
+    await loadFilings()
+    ElMessage.success('OA 流程已重试')
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error))
+  } finally {
+    retryingOa.value = false
+  }
+}
+
 const saveSettings = () => {
   const baseURL = settingsForm.baseURL.trim()
   if (!/^https?:\/\//.test(baseURL)) {
@@ -180,6 +199,14 @@ const saveSettings = () => {
 const statusOptions: Array<{ value: NotifyStatus; label: string }> = Object.entries(
   filingStatusMeta,
 ).map(([value, meta]) => ({ value: value as NotifyStatus, label: meta.label }))
+
+const riskOptions: Array<{ value: RiskLevel; label: string }> = [
+  { value: 'GENERAL', label: '一般风险' },
+  { value: 'HIGH', label: '高风险' },
+]
+
+const riskAnswer = (value: boolean) => (value ? '风险信号' : '健康信号')
+const filingNotifyMeta = (filing: Filing) => filingStatusMeta[filing.notifyStatus]
 
 onMounted(loadFilings)
 </script>
@@ -248,6 +275,9 @@ onMounted(loadFilings)
           </el-input>
           <el-select v-model="query.notifyStatus" class="filter-control" clearable placeholder="全部通知状态">
             <el-option v-for="option in statusOptions" :key="option.value" :label="option.label" :value="option.value" />
+          </el-select>
+          <el-select v-model="query.riskLevel" class="filter-control" clearable placeholder="全部风险等级">
+            <el-option v-for="option in riskOptions" :key="option.value" :label="option.label" :value="option.value" />
           </el-select>
           <button class="more-filter-button" type="button" @click="filtersExpanded = !filtersExpanded">
             <CalendarDays :size="16" />
@@ -328,13 +358,23 @@ onMounted(loadFilings)
             </el-table-column>
             <el-table-column prop="aiTool" label="AI 工具" min-width="125" show-overflow-tooltip />
             <el-table-column prop="purpose" label="使用事项" min-width="250" show-overflow-tooltip />
+            <el-table-column prop="usageScenario" label="使用场景" min-width="180" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.usageScenario || '历史数据未记录' }}</template>
+            </el-table-column>
+            <el-table-column label="风险等级" min-width="112" align="center">
+              <template #default="{ row }">
+                <span class="status-badge" :class="row.riskLevel === 'HIGH' ? 'danger' : 'success'">
+                  <span class="status-dot"></span>{{ row.riskLevel === 'HIGH' ? '高风险' : '一般风险' }}
+                </span>
+              </template>
+            </el-table-column>
             <el-table-column label="报备时间" min-width="152">
               <template #default="{ row }"><span class="time-cell">{{ formatTime(row.filingTime) }}</span></template>
             </el-table-column>
             <el-table-column label="通知状态" min-width="116" align="center">
               <template #default="{ row }">
-                <span class="status-badge" :class="filingStatusMeta[row.notifyStatus].tone">
-                  <span class="status-dot"></span>{{ filingStatusMeta[row.notifyStatus].label }}
+                <span class="status-badge" :class="filingNotifyMeta(row).tone">
+                  <span class="status-dot"></span>{{ filingNotifyMeta(row).label }}
                 </span>
               </template>
             </el-table-column>
@@ -397,12 +437,33 @@ onMounted(loadFilings)
               <div><dt>报备时间</dt><dd>{{ formatTime(detail.filing.filingTime) }}</dd></div>
               <div><dt>AI 工具</dt><dd class="tool-value"><Bot :size="15" />{{ detail.filing.aiTool }}</dd></div>
               <div><dt>部门 ID</dt><dd>{{ detail.filing.departmentId || '--' }}</dd></div>
+              <div><dt>风险等级</dt><dd>{{ detail.filing.riskLevel === 'HIGH' ? '高风险' : '一般风险' }}</dd></div>
+              <div><dt>风险信号</dt><dd>{{ detail.filing.riskSignalCount }}/5（规则 {{ detail.filing.riskRuleVersion }}）</dd></div>
+              <div><dt>OA 状态</dt><dd>{{ detail.filing.oaStatus }} <button v-if="detail.filing.oaStatus === 'CREATE_FAILED'" class="retry-button" type="button" :disabled="retryingOa" @click="handleRetryOa">{{ retryingOa ? '正在重试' : '重试 OA' }}</button></dd></div>
+              <div><dt>OA 流程编号</dt><dd>{{ detail.filing.oaProcessInstanceId || '--' }}</dd></div>
             </dl>
+          </section>
+
+          <section class="detail-block">
+            <div class="block-title"><CircleAlert :size="17" /><h3>风险评估</h3></div>
+            <dl class="risk-answer-list">
+              <div><dt>Q1 用户是否可见</dt><dd>{{ riskAnswer(detail.filing.riskQ1) }}</dd></div>
+              <div><dt>Q2 是否付费</dt><dd>{{ riskAnswer(detail.filing.riskQ2) }}</dd></div>
+              <div><dt>Q3 是否不可撤回</dt><dd>{{ riskAnswer(detail.filing.riskQ3) }}</dd></div>
+              <div><dt>Q4 是否涉及角色设定</dt><dd>{{ riskAnswer(detail.filing.riskQ4) }}</dd></div>
+              <div><dt>Q5 是否需要版权登记</dt><dd>{{ riskAnswer(detail.filing.riskQ5) }}</dd></div>
+            </dl>
+            <p v-if="detail.filing.oaErrorMessage" class="error-message">{{ detail.filing.oaErrorMessage }}</p>
           </section>
 
           <section class="detail-block">
             <div class="block-title"><FileText :size="17" /><h3>使用事项</h3></div>
             <p class="purpose-content">{{ detail.filing.purpose }}</p>
+          </section>
+
+          <section class="detail-block">
+            <div class="block-title"><Building2 :size="17" /><h3>使用场景</h3></div>
+            <p class="purpose-content">{{ detail.filing.usageScenario || '历史数据未记录' }}</p>
           </section>
 
           <section class="detail-block notification-block">

@@ -47,3 +47,8 @@ export const retryNotification = async (id: number) => {
   const { data } = await request.post<NotificationRecord>(`/api/notifications/${id}/retry`)
   return data
 }
+
+export const retryOa = async (id: number) => {
+  const { data } = await request.post<Filing>(`/api/filings/${id}/oa/retry`)
+  return data
+}

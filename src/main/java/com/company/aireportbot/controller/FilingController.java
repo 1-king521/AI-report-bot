@@ -1,6 +1,7 @@
 package com.company.aireportbot.controller;
 
 import com.company.aireportbot.domain.NotifyStatus;
+import com.company.aireportbot.domain.RiskLevel;
 import com.company.aireportbot.entity.FilingRecord;
 import com.company.aireportbot.entity.NotificationRecord;
 import com.company.aireportbot.service.FilingService;
@@ -33,10 +34,11 @@ public class FilingController {
             @RequestParam(required = false) String reporterName,
             @RequestParam(required = false) String departmentName,
             @RequestParam(required = false) NotifyStatus notifyStatus,
+            @RequestParam(required = false) RiskLevel riskLevel,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
             @PageableDefault(size = 20, sort = "filingTime", direction = Sort.Direction.DESC) Pageable pageable) {
-        return filingService.search(reporterName, departmentName, notifyStatus, startDate, endDate, pageable)
+        return filingService.search(reporterName, departmentName, notifyStatus, riskLevel, startDate, endDate, pageable)
                 .map(FilingResponse::from);
     }
 
@@ -50,5 +52,10 @@ public class FilingController {
     public NotificationResponse retry(@PathVariable Long id) {
         NotificationRecord record = filingService.retryNotification(id);
         return NotificationResponse.from(record);
+    }
+
+    @PostMapping("/filings/{id}/oa/retry")
+    public FilingResponse retryOa(@PathVariable Long id) {
+        return FilingResponse.from(filingService.retryOa(id));
     }
 }

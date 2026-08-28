@@ -24,11 +24,21 @@ spring:
     locations: classpath:db/migration/h2
 
 dingtalk:
-  enabled: ${DINGTALK_ENABLED:false}
+  # 真实钉钉集成总开关。正式运行保持 true；测试通过测试配置关闭并注入 Mock。
+  enabled: ${DINGTALK_ENABLED:true}
+  # 钉钉开放平台企业内部应用的 AppKey（也称 Client ID）。
   client-id: ${DINGTALK_CLIENT_ID:}
+  # 同一企业内部应用的 AppSecret，请只通过环境变量注入，不要提交真实值。
   client-secret: ${DINGTALK_CLIENT_SECRET:}
+  # 应用机器人配置页显示的 RobotCode，用于向主管发送单聊通知。
   robot-code: ${DINGTALK_ROBOT_CODE:}
+  # 已发布的“AI 高风险使用审批”模板 ProcessCode；仅高风险流程需要。
+  oa-process-code: ${DINGTALK_OA_PROCESS_CODE:}
+  # OA 模板附件字段的 label，必须与模板完全一致。
+  oa-attachment-field-name: ${DINGTALK_OA_ATTACHMENT_FIELD_NAME:附件上传（如有）}
+  # 组织架构中找不到直属主管时使用的真实钉钉 userId，多个值用英文逗号分隔。
   fallback-supervisor-user-ids: ${DINGTALK_FALLBACK_SUPERVISORS:}
+  # 向上查找部门主管的最大层级。
   max-department-depth: ${DINGTALK_MAX_DEPARTMENT_DEPTH:20}
 
 app:

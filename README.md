@@ -4,19 +4,20 @@
 
 ## 当前包含
 
-- 钉钉 Stream 消息接收（默认关闭，配置凭证后启用）
-- 自然语言报备：大模型自动提取 AI 工具和使用事项，用户确认后报备
+- 钉钉 Stream 消息接收（默认启用，必须配置真实钉钉凭证）
+- 自然语言报备：大模型自动提取 AI 工具、使用事项和使用场景，用户确认后报备
 - 缺失信息引导：机器人仅追问缺少的报备字段，并支持修改/取消
 - 专用报备会话：用户首次与机器人交互即进入报备状态，无关内容只做引导、不写入草稿
 - 报备、会话、通知数据持久化
 - 钉钉通讯录主管逐级路由
 - 主管单聊通知
+- 高风险报备暂不上传附件，OA 审批先提交空附件
 - 报备记录分页、筛选和详情 REST API
 - H2 本地开发配置和 PostgreSQL 生产配置
 
 ## 本地启动
 
-默认不连接钉钉，使用文件型 H2：
+应用不再提供模拟钉钉实现。启动前必须配置真实钉钉凭证；数据库默认使用文件型 H2：
 
 ```bash
 ./mvnw spring-boot:run
@@ -53,12 +54,17 @@ $env:DINGTALK_ENABLED="true"
 $env:DINGTALK_CLIENT_ID="实际ClientID"
 $env:DINGTALK_CLIENT_SECRET="实际ClientSecret"
 $env:DINGTALK_ROBOT_CODE="实际RobotCode"
+$env:DINGTALK_OA_PROCESS_CODE="已发布审批模板的ProcessCode"
 $env:DINGTALK_FALLBACK_SUPERVISORS="兜底管理员userId"
 ```
+
+当前高风险 OA 不上传附件，附件字段提交空数组。后续恢复附件功能时，再接入钉钉 H5/小程序的 `uploadAttachmentToDingTalk` 流程。
 
 不要把真实密钥写入 `application.yml`、Vue 项目或 Git。
 
 `DINGTALK_ROBOT_CODE` 通常与应用的 ClientID 相同，但请以钉钉开发者后台机器人配置页显示的 RobotCode 为准。应用还需要开通通讯录用户、部门读取权限以及机器人单聊消息权限。
+
+`DINGTALK_OA_PROCESS_CODE` 仅在高风险报备时使用。未配置时应用会记录错误日志，但低风险报备仍可正常通知主管；高风险报备会保存为 `NOT_CONFIGURED`，不会生成模拟流程编号。审批模板中的字段名称需要与后端发送的“报备编号”“报备人”“部门”“AI工具”“使用事项”“使用场景”“风险信号数量”“风险等级”“Q1-Q5答案”一致。
 
 ## 配置大模型
 

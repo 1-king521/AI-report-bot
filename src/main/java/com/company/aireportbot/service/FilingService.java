@@ -3,13 +3,17 @@ package com.company.aireportbot.service;
 import com.company.aireportbot.domain.EmployeeProfile;
 import com.company.aireportbot.domain.NotificationStatus;
 import com.company.aireportbot.domain.NotifyStatus;
+import com.company.aireportbot.domain.OaStartResult;
+import com.company.aireportbot.domain.RiskLevel;
 import com.company.aireportbot.domain.SendResult;
 import com.company.aireportbot.domain.UserSummary;
+import com.company.aireportbot.entity.AttachmentDraft;
 import com.company.aireportbot.entity.ConversationSession;
 import com.company.aireportbot.entity.FilingRecord;
 import com.company.aireportbot.entity.NotificationRecord;
 import com.company.aireportbot.integration.OrganizationDirectory;
 import com.company.aireportbot.integration.RobotGateway;
+import com.company.aireportbot.integration.OaGateway;
 import com.company.aireportbot.repository.FilingRecordRepository;
 import com.company.aireportbot.repository.NotificationRecordRepository;
 import org.springframework.data.domain.Page;
@@ -35,23 +39,44 @@ public class FilingService {
     private final NotificationRecordRepository notificationRepository;
     private final OrganizationDirectory organizationDirectory;
     private final RobotGateway robotGateway;
+    private final OaGateway oaGateway;
 
     public FilingService(FilingRecordRepository filingRepository,
                          NotificationRecordRepository notificationRepository,
                          OrganizationDirectory organizationDirectory,
-                         RobotGateway robotGateway) {
+                         RobotGateway robotGateway,
+                         OaGateway oaGateway) {
         this.filingRepository = filingRepository;
         this.notificationRepository = notificationRepository;
         this.organizationDirectory = organizationDirectory;
         this.robotGateway = robotGateway;
+        this.oaGateway = oaGateway;
     }
 
     @Transactional
     public FilingRegistrationResult register(ConversationSession session) {
+        return register(session, List.of());
+    }
+
+    @Transactional
+    public FilingRegistrationResult register(ConversationSession session, List<AttachmentDraft> attachments) {
         EmployeeProfile employee = organizationDirectory.resolveEmployee(session.getUserId());
         List<UserSummary> supervisors = organizationDirectory.resolveSupervisors(employee);
         FilingRecord filing = filingRepository.save(new FilingRecord(
-                nextFilingNo(), employee, session.getAiTool(), session.getPurpose()));
+                nextFilingNo(), employee, session.getAiTool(), session.getPurpose(), session.getUsageScenario(),
+                Boolean.TRUE.equals(session.getRiskQ1()), Boolean.TRUE.equals(session.getRiskQ2()),
+                Boolean.TRUE.equals(session.getRiskQ3()), Boolean.TRUE.equals(session.getRiskQ4()),
+                Boolean.TRUE.equals(session.getRiskQ5())));
+
+        if (filing.getRiskLevel() == RiskLevel.HIGH) {
+            attachments.forEach(attachment -> attachment.attachToFiling(filing.getId()));
+            OaStartResult oaResult = attachments.isEmpty()
+                    ? oaGateway.startHighRiskApproval(filing)
+                    : oaGateway.startHighRiskApproval(filing, attachments);
+            filing.applyOaResult(oaResult);
+            filing.updateNotifyStatus(NotifyStatus.NOT_REQUIRED);
+            return new FilingRegistrationResult(filingRepository.save(filing), List.of(), 0);
+        }
 
         if (supervisors.isEmpty()) {
             filing.updateNotifyStatus(NotifyStatus.NO_RECIPIENT);
@@ -75,7 +100,7 @@ public class FilingService {
     }
 
     @Transactional(readOnly = true)
-    public Page<FilingRecord> search(String reporterName, String departmentName, NotifyStatus status,
+    public Page<FilingRecord> search(String reporterName, String departmentName, NotifyStatus status, RiskLevel riskLevel,
                                      LocalDate startDate, LocalDate endDate, Pageable pageable) {
         Specification<FilingRecord> spec = Specification.where(null);
         if (StringUtils.hasText(reporterName)) {
@@ -86,6 +111,9 @@ public class FilingService {
         }
         if (status != null) {
             spec = spec.and((root, query, cb) -> cb.equal(root.get("notifyStatus"), status));
+        }
+        if (riskLevel != null) {
+            spec = spec.and((root, query, cb) -> cb.equal(root.get("riskLevel"), riskLevel));
         }
         if (startDate != null) {
             spec = spec.and((root, query, cb) -> cb.greaterThanOrEqualTo(root.get("filingTime"), startDate.atStartOfDay()));
@@ -119,6 +147,17 @@ public class FilingService {
     }
 
     @Transactional
+    public FilingRecord retryOa(Long id) {
+        FilingRecord filing = requireById(id);
+        if (filing.getRiskLevel() != RiskLevel.HIGH) {
+            throw new IllegalArgumentException("Only high-risk filings have an OA approval");
+        }
+        filing.applyOaResult(oaGateway.startHighRiskApproval(filing));
+        filing.updateNotifyStatus(NotifyStatus.NOT_REQUIRED);
+        return filingRepository.save(filing);
+    }
+
+    @Transactional
     public void retryFailedNotifications(int maxRetryCount) {
         List<NotificationRecord> failed = notificationRepository
                 .findTop100ByStatusAndRetryCountLessThanOrderByIdAsc(NotificationStatus.FAILED, maxRetryCount);
@@ -146,7 +185,7 @@ public class FilingService {
                 + "部门：" + (filing.getDepartmentName() == null ? "未获取" : filing.getDepartmentName()) + "\n"
                 + "AI 工具：" + filing.getAiTool() + "\n"
                 + "使用事项：" + filing.getPurpose() + "\n"
+                + "使用场景：" + filing.getUsageScenario() + "\n"
                 + "报备时间：" + filing.getFilingTime().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
     }
 }
-

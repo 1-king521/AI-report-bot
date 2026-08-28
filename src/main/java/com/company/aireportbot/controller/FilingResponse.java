@@ -1,6 +1,8 @@
 package com.company.aireportbot.controller;
 
 import com.company.aireportbot.domain.NotifyStatus;
+import com.company.aireportbot.domain.OaStatus;
+import com.company.aireportbot.domain.RiskLevel;
 import com.company.aireportbot.entity.FilingRecord;
 
 import java.time.LocalDateTime;
@@ -14,6 +16,18 @@ public record FilingResponse(
         String departmentName,
         String aiTool,
         String purpose,
+        String usageScenario,
+        boolean riskQ1,
+        boolean riskQ2,
+        boolean riskQ3,
+        boolean riskQ4,
+        boolean riskQ5,
+        int riskSignalCount,
+        RiskLevel riskLevel,
+        String riskRuleVersion,
+        OaStatus oaStatus,
+        String oaProcessInstanceId,
+        String oaErrorMessage,
         LocalDateTime filingTime,
         NotifyStatus notifyStatus
 ) {
@@ -21,6 +35,10 @@ public record FilingResponse(
         return new FilingResponse(
                 record.getId(), record.getFilingNo(), record.getReporterId(), record.getReporterName(),
                 record.getDepartmentId(), record.getDepartmentName(), record.getAiTool(), record.getPurpose(),
+                record.getUsageScenario(),
+                record.isRiskQ1(), record.isRiskQ2(), record.isRiskQ3(), record.isRiskQ4(), record.isRiskQ5(),
+                record.getRiskSignalCount(), record.getRiskLevel(), record.getRiskRuleVersion(), record.getOaStatus(),
+                record.getOaProcessInstanceId(), record.getOaErrorMessage(),
                 record.getFilingTime(), record.getNotifyStatus());
     }
 }

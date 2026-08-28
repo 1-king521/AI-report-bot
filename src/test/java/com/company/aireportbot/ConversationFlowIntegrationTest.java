@@ -1,13 +1,22 @@
 package com.company.aireportbot;
 
 import com.company.aireportbot.domain.AiUsageExtraction;
+import com.company.aireportbot.domain.ConversationState;
+import com.company.aireportbot.domain.EmployeeProfile;
 import com.company.aireportbot.domain.NotifyStatus;
+import com.company.aireportbot.domain.OaStartResult;
+import com.company.aireportbot.domain.SendResult;
+import com.company.aireportbot.domain.UserSummary;
 import com.company.aireportbot.entity.FilingRecord;
 import com.company.aireportbot.integration.AiUsageInterpreter;
+import com.company.aireportbot.integration.OaGateway;
+import com.company.aireportbot.integration.OrganizationDirectory;
+import com.company.aireportbot.integration.RobotGateway;
 import com.company.aireportbot.repository.ConversationSessionRepository;
 import com.company.aireportbot.repository.FilingRecordRepository;
 import com.company.aireportbot.service.ConversationService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -18,6 +27,8 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 
 @SpringBootTest
 @Transactional
@@ -35,15 +46,39 @@ class ConversationFlowIntegrationTest {
     @MockitoBean
     private AiUsageInterpreter aiUsageInterpreter;
 
+    @MockitoBean
+    private OrganizationDirectory organizationDirectory;
+
+    @MockitoBean
+    private RobotGateway robotGateway;
+
+    @MockitoBean
+    private OaGateway oaGateway;
+
+    @BeforeEach
+    void configureDingTalkMocks() {
+        when(organizationDirectory.resolveEmployee(anyString())).thenAnswer(invocation -> {
+            String userId = invocation.getArgument(0);
+            return new EmployeeProfile(userId, "测试用户-" + userId, 1L, "测试部门");
+        });
+        when(organizationDirectory.resolveSupervisors(any(EmployeeProfile.class)))
+                .thenReturn(List.of(new UserSummary("test-supervisor", "测试主管")));
+        when(robotGateway.sendSingleChat(anyString(), anyString())).thenReturn(SendResult.ok());
+        when(oaGateway.startHighRiskApproval(any(FilingRecord.class))).thenAnswer(invocation -> {
+            FilingRecord filing = invocation.getArgument(0);
+            return OaStartResult.started("TEST-OA-" + filing.getFilingNo());
+        });
+    }
+
     @Test
     void completesFixedConversationAndCreatesFiling() {
         String userId = "employee-001";
-        when(aiUsageInterpreter.interpret("通义千问", null, null))
+        when(aiUsageInterpreter.interpret("通义千问", null, null, null))
                 .thenReturn(Optional.of(new AiUsageExtraction(
-                        true, "通义千问", null, 0.95)));
-        when(aiUsageInterpreter.interpret("整理项目周报", "通义千问", null))
+                        true, "通义千问", null, "内部办公", 0.95)));
+        when(aiUsageInterpreter.interpret("整理项目周报", "通义千问", null, "内部办公"))
                 .thenReturn(Optional.of(new AiUsageExtraction(
-                        true, null, "整理项目周报", 0.95)));
+                        true, null, "整理项目周报", "内部办公", 0.95)));
 
         conversationService.handleIncoming(userId, "conversation-001", "local-webhook", "我要报备");
         conversationService.handleIncoming(userId, "conversation-001", "local-webhook", "通义千问");
@@ -52,13 +87,14 @@ class ConversationFlowIntegrationTest {
         assertThat(filingRepository.findAll()).isEmpty();
         assertThat(sessionRepository.findByUserId(userId)).isPresent();
 
-        conversationService.handleIncoming(userId, "conversation-001", "local-webhook", "确认");
+        completeRiskAssessment(userId, "conversation-001");
 
         List<FilingRecord> filings = filingRepository.findAll();
         assertThat(filings).hasSize(1);
         assertThat(filings.getFirst().getReporterId()).isEqualTo(userId);
         assertThat(filings.getFirst().getAiTool()).isEqualTo("通义千问");
         assertThat(filings.getFirst().getPurpose()).isEqualTo("整理项目周报");
+        assertThat(filings.getFirst().getUsageScenario()).isEqualTo("内部办公");
         assertThat(filings.getFirst().getNotifyStatus()).isEqualTo(NotifyStatus.SUCCESS);
         assertThat(sessionRepository.findByUserId(userId)).isEmpty();
     }
@@ -67,9 +103,9 @@ class ConversationFlowIntegrationTest {
     void extractsCompleteNaturalLanguageAndFilesImmediately() {
         String userId = "employee-natural-language";
         when(aiUsageInterpreter.interpret(
-                "我今天用 ChatGPT 写了竞品分析", null, null))
+                "我今天用 ChatGPT 写了竞品分析", null, null, null))
                 .thenReturn(Optional.of(new AiUsageExtraction(
-                        true, "ChatGPT", "撰写竞品分析", 0.98)));
+                        true, "ChatGPT", "撰写竞品分析", "内部产品决策", 0.98)));
 
         conversationService.handleIncoming(
                 userId, "conversation-natural-language", "local-webhook",
@@ -78,25 +114,25 @@ class ConversationFlowIntegrationTest {
         assertThat(filingRepository.findAll()).isEmpty();
         assertThat(sessionRepository.findByUserId(userId)).isPresent();
 
-        conversationService.handleIncoming(
-                userId, "conversation-natural-language", "local-webhook", "确认");
+        completeRiskAssessment(userId, "conversation-natural-language");
 
         FilingRecord filing = filingRepository.findAll().getFirst();
         assertThat(filing.getReporterId()).isEqualTo(userId);
         assertThat(filing.getAiTool()).isEqualTo("ChatGPT");
         assertThat(filing.getPurpose()).isEqualTo("撰写竞品分析");
+        assertThat(filing.getUsageScenario()).isEqualTo("内部产品决策");
         assertThat(sessionRepository.findByUserId(userId)).isEmpty();
     }
 
     @Test
     void asksForMissingToolAndFilesAfterUserSuppliesIt() {
         String userId = "employee-guided";
-        when(aiUsageInterpreter.interpret("我用 AI 整理了项目周报", null, null))
+        when(aiUsageInterpreter.interpret("我用 AI 整理了项目周报", null, null, null))
                 .thenReturn(Optional.of(new AiUsageExtraction(
-                        true, null, "整理项目周报", 0.9)));
-        when(aiUsageInterpreter.interpret("通义千问", null, "整理项目周报"))
+                        true, null, "整理项目周报", "内部办公", 0.9)));
+        when(aiUsageInterpreter.interpret("通义千问", null, "整理项目周报", "内部办公"))
                 .thenReturn(Optional.of(new AiUsageExtraction(
-                        true, "通义千问", null, 0.95)));
+                        true, "通义千问", null, "内部办公", 0.95)));
 
         conversationService.handleIncoming(
                 userId, "conversation-guided", "local-webhook", "我用 AI 整理了项目周报");
@@ -110,12 +146,12 @@ class ConversationFlowIntegrationTest {
         assertThat(filingRepository.findAll()).isEmpty();
         assertThat(sessionRepository.findByUserId(userId)).isPresent();
 
-        conversationService.handleIncoming(
-                userId, "conversation-guided", "local-webhook", "确认");
+        completeRiskAssessment(userId, "conversation-guided");
 
         FilingRecord filing = filingRepository.findAll().getFirst();
         assertThat(filing.getAiTool()).isEqualTo("通义千问");
         assertThat(filing.getPurpose()).isEqualTo("整理项目周报");
+        assertThat(filing.getUsageScenario()).isEqualTo("内部办公");
         assertThat(sessionRepository.findByUserId(userId)).isEmpty();
     }
 
@@ -152,7 +188,7 @@ class ConversationFlowIntegrationTest {
     @Test
     void nonReportableContentCreatesSessionAndDoesNotBecomeAiTool() {
         String userId = "employee-non-reporting";
-        when(aiUsageInterpreter.interpret("你是谁", null, null))
+        when(aiUsageInterpreter.interpret("你是谁", null, null, null))
                 .thenReturn(Optional.of(new AiUsageExtraction(
                         false, null, null, 0.99)));
 
@@ -167,9 +203,9 @@ class ConversationFlowIntegrationTest {
     @Test
     void firstWorkDescriptionBecomesPurposeAndAsksForTool() {
         String userId = "employee-purpose-first";
-        when(aiUsageInterpreter.interpret("我写了一篇报告", null, null))
+        when(aiUsageInterpreter.interpret("我写了一篇报告", null, null, null))
                 .thenReturn(Optional.of(new AiUsageExtraction(
-                        true, null, "撰写报告", 0.96)));
+                        true, null, "撰写报告", "内部办公", 0.96)));
 
         conversationService.handleIncoming(
                 userId, "conversation-purpose-first", "local-webhook", "我写了一篇报告");
@@ -181,11 +217,36 @@ class ConversationFlowIntegrationTest {
     }
 
     @Test
+    void asksForMissingUsageScenarioBeforeConfirmation() {
+        String userId = "employee-missing-scenario";
+        when(aiUsageInterpreter.interpret("我使用 ChatGPT 撰写报告", null, null, null))
+                .thenReturn(Optional.of(new AiUsageExtraction(
+                        true, "ChatGPT", "撰写报告", null, 0.96)));
+        when(aiUsageInterpreter.interpret("公司内部使用", "ChatGPT", "撰写报告", null))
+                .thenReturn(Optional.of(new AiUsageExtraction(
+                        true, null, null, "公司内部使用", 0.96)));
+
+        conversationService.handleIncoming(userId, "conversation-missing-scenario", "local-webhook",
+                "我使用 ChatGPT 撰写报告");
+
+        var session = sessionRepository.findByUserId(userId).orElseThrow();
+        assertThat(session.getState()).isEqualTo(ConversationState.WAITING_USAGE_SCENARIO);
+        assertThat(filingRepository.findAll()).isEmpty();
+
+        conversationService.handleIncoming(userId, "conversation-missing-scenario", "local-webhook",
+                "公司内部使用");
+
+        session = sessionRepository.findByUserId(userId).orElseThrow();
+        assertThat(session.getState()).isEqualTo(ConversationState.WAITING_CONFIRMATION);
+        assertThat(session.getUsageScenario()).isEqualTo("公司内部使用");
+    }
+
+    @Test
     void cancelAtConfirmationDeletesDraftWithoutFiling() {
         String userId = "employee-cancel-confirmation";
-        when(aiUsageInterpreter.interpret("我使用豆包撰写了竞品分析", null, null))
+        when(aiUsageInterpreter.interpret("我使用豆包撰写了竞品分析", null, null, null))
                 .thenReturn(Optional.of(new AiUsageExtraction(
-                        true, "豆包", "撰写竞品分析", 0.98)));
+                        true, "豆包", "撰写竞品分析", "内部产品决策", 0.98)));
 
         conversationService.handleIncoming(
                 userId, "conversation-cancel", "local-webhook",
@@ -200,12 +261,12 @@ class ConversationFlowIntegrationTest {
     @Test
     void modifyAtConfirmationClearsOldDraftAndWaitsForNewConfirmation() {
         String userId = "employee-modify-confirmation";
-        when(aiUsageInterpreter.interpret("我使用豆包撰写了竞品分析", null, null))
+        when(aiUsageInterpreter.interpret("我使用豆包撰写了竞品分析", null, null, null))
                 .thenReturn(Optional.of(new AiUsageExtraction(
-                        true, "豆包", "撰写竞品分析", 0.98)));
-        when(aiUsageInterpreter.interpret("我使用 ChatGPT 整理项目周报", null, null))
+                        true, "豆包", "撰写竞品分析", "内部产品决策", 0.98)));
+        when(aiUsageInterpreter.interpret("我使用 ChatGPT 整理项目周报", null, null, null))
                 .thenReturn(Optional.of(new AiUsageExtraction(
-                        true, "ChatGPT", "整理项目周报", 0.98)));
+                        true, "ChatGPT", "整理项目周报", "内部办公", 0.98)));
 
         conversationService.handleIncoming(
                 userId, "conversation-modify", "local-webhook",
@@ -215,6 +276,7 @@ class ConversationFlowIntegrationTest {
 
         assertThat(sessionRepository.findByUserId(userId).orElseThrow().getAiTool()).isNull();
         assertThat(sessionRepository.findByUserId(userId).orElseThrow().getPurpose()).isNull();
+        assertThat(sessionRepository.findByUserId(userId).orElseThrow().getUsageScenario()).isNull();
 
         conversationService.handleIncoming(
                 userId, "conversation-modify", "local-webhook",
@@ -223,12 +285,71 @@ class ConversationFlowIntegrationTest {
         assertThat(filingRepository.findAll()).isEmpty();
         assertThat(sessionRepository.findByUserId(userId).orElseThrow().getAiTool()).isEqualTo("ChatGPT");
         assertThat(sessionRepository.findByUserId(userId).orElseThrow().getPurpose()).isEqualTo("整理项目周报");
+        assertThat(sessionRepository.findByUserId(userId).orElseThrow().getUsageScenario()).isEqualTo("内部办公");
 
-        conversationService.handleIncoming(
-                userId, "conversation-modify", "local-webhook", "确认");
+        completeRiskAssessment(userId, "conversation-modify");
 
         FilingRecord filing = filingRepository.findAll().getFirst();
         assertThat(filing.getAiTool()).isEqualTo("ChatGPT");
         assertThat(filing.getPurpose()).isEqualTo("整理项目周报");
+        assertThat(filing.getUsageScenario()).isEqualTo("内部办公");
+    }
+
+    @Test
+    void highRiskAssessmentCreatesOaApprovalInsteadOfSupervisorNotification() {
+        String userId = "employee-high-risk";
+        when(aiUsageInterpreter.interpret("我使用 ChatGPT 生成付费角色设定", null, null, null))
+                .thenReturn(Optional.of(new AiUsageExtraction(
+                        true, "ChatGPT", "生成付费角色设定", "对外发布", 0.98)));
+
+        conversationService.handleIncoming(userId, "conversation-high-risk", "local-webhook", "我使用 ChatGPT 生成付费角色设定");
+        completeRiskAssessment(userId, "conversation-high-risk", "Q1=1 Q2=1 Q3=1 Q4=1 Q5=2");
+
+        FilingRecord filing = filingRepository.findAll().getFirst();
+        assertThat(filing.getRiskSignalCount()).isEqualTo(4);
+        assertThat(filing.getRiskLevel()).isEqualTo(com.company.aireportbot.domain.RiskLevel.HIGH);
+        assertThat(filing.getOaStatus()).isEqualTo(com.company.aireportbot.domain.OaStatus.PENDING);
+        assertThat(filing.getOaProcessInstanceId()).startsWith("TEST-OA-");
+        assertThat(filing.getNotifyStatus()).isEqualTo(NotifyStatus.NOT_REQUIRED);
+    }
+
+    @Test
+    void invalidBatchRiskAnswersDoNotAdvanceAndCanBeCorrected() {
+        String userId = "employee-invalid-risk-answers";
+        when(aiUsageInterpreter.interpret("我使用 ChatGPT 整理项目周报", null, null, null))
+                .thenReturn(Optional.of(new AiUsageExtraction(
+                        true, "ChatGPT", "整理项目周报", "内部办公", 0.98)));
+
+        conversationService.handleIncoming(userId, "conversation-invalid-risk", "local-webhook",
+                "我使用 ChatGPT 整理项目周报");
+        conversationService.handleIncoming(userId, "conversation-invalid-risk", "local-webhook", "确认");
+        conversationService.handleIncoming(userId, "conversation-invalid-risk", "local-webhook", "122");
+
+        var session = sessionRepository.findByUserId(userId).orElseThrow();
+        assertThat(session.getState()).isEqualTo(ConversationState.WAITING_RISK_ANSWERS);
+        assertThat(session.getRiskQ1()).isNull();
+        assertThat(filingRepository.findAll()).isEmpty();
+
+        conversationService.handleIncoming(userId, "conversation-invalid-risk", "local-webhook", "2,2,2,2,2");
+        conversationService.handleIncoming(userId, "conversation-invalid-risk", "local-webhook", "确认");
+
+        assertThat(filingRepository.findAll()).hasSize(1);
+        assertThat(filingRepository.findAll().getFirst().getRiskSignalCount()).isZero();
+    }
+
+    private void completeRiskAssessment(String userId, String conversationId) {
+        completeRiskAssessment(userId, conversationId, "22222");
+    }
+
+    private void completeRiskAssessment(String userId, String conversationId, String answers) {
+        conversationService.handleIncoming(userId, conversationId, "local-webhook", "确认");
+        conversationService.handleIncoming(userId, conversationId, "local-webhook", answers);
+        if (answers.replaceAll("[^1]", "").length() >= 4) {
+            conversationService.handleIncoming(userId, conversationId, "local-webhook", "跳过");
+            conversationService.handleIncoming(userId, conversationId, "local-webhook", "跳过");
+            conversationService.handleIncoming(userId, conversationId, "local-webhook", "确认");
+        } else {
+            conversationService.handleIncoming(userId, conversationId, "local-webhook", "确认");
+        }
     }
 }

@@ -6,11 +6,16 @@ public record AiUsageExtraction(
         boolean reportableContent,
         String aiTool,
         String purpose,
+        String usageScenario,
         double confidence
 ) {
+    public AiUsageExtraction(boolean reportableContent, String aiTool, String purpose, double confidence) {
+        this(reportableContent, aiTool, purpose, null, confidence);
+    }
     public AiUsageExtraction {
         aiTool = normalize(aiTool, 255);
         purpose = normalize(purpose, 2000);
+        usageScenario = normalize(usageScenario, 1000);
         confidence = Math.max(0, Math.min(1, confidence));
     }
 
@@ -20,6 +25,10 @@ public record AiUsageExtraction(
 
     public boolean hasPurpose() {
         return StringUtils.hasText(purpose);
+    }
+
+    public boolean hasUsageScenario() {
+        return StringUtils.hasText(usageScenario);
     }
 
     private static String normalize(String value, int maxLength) {

@@ -46,4 +46,3 @@ CREATE TABLE notification_record (
 
 CREATE INDEX idx_notification_filing ON notification_record (filing_id);
 CREATE INDEX idx_notification_status ON notification_record (status);
-
