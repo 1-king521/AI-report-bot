@@ -1,5 +1,5 @@
 server:
-  port: ${SERVER_PORT:8080}
+  port: ${SERVER_PORT:8081}
 
 spring:
   config:
@@ -32,8 +32,8 @@ dingtalk:
   client-secret: ${DINGTALK_CLIENT_SECRET:}
   # 应用机器人配置页显示的 RobotCode，用于向主管发送单聊通知。
   robot-code: ${DINGTALK_ROBOT_CODE:}
-  # 已发布的“AI 高风险使用审批”模板 ProcessCode；仅高风险流程需要。
-  oa-process-code: ${DINGTALK_OA_PROCESS_CODE:}
+  # 高风险 OA 模板填写入口，可使用 {filingNo} 占位符。
+  oa-form-url: ${DINGTALK_OA_FORM_URL:}
   # OA 模板附件字段的 label，必须与模板完全一致。
   oa-attachment-field-name: ${DINGTALK_OA_ATTACHMENT_FIELD_NAME:附件上传（如有）}
   # 组织架构中找不到直属主管时使用的真实钉钉 userId，多个值用英文逗号分隔。

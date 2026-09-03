@@ -4,7 +4,7 @@
 
 ## 本地运行
 
-后端默认运行在 `http://localhost:8080`，前端开发服务器默认运行在 `http://localhost:5173`。
+后端默认运行在 `http://localhost:8081`，前端开发服务器默认运行在 `http://localhost:5173`。
 
 ```powershell
 pnpm install

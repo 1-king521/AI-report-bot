@@ -149,6 +149,11 @@ public class ConversationSession {
 
     public void startOaAttachments() { this.state = ConversationState.WAITING_OA_ATTACHMENTS; touch(); }
     public void startOaConfirmation() { this.state = ConversationState.WAITING_OA_CONFIRMATION; touch(); }
+    public void waitForNextFiling() { this.state = ConversationState.WAITING_NEXT_FILING; touch(); }
+
+    public void startNextFiling() {
+        restart();
+    }
 
     public int riskSignalCount() {
         int count = 0;

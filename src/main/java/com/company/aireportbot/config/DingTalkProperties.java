@@ -12,7 +12,7 @@ public class DingTalkProperties {
     private String clientId = "";
     private String clientSecret = "";
     private String robotCode = "";
-    private String oaProcessCode = "";
+    private String oaFormUrl = "";
     private String oaAttachmentFieldName = "附件上传（如有）";
     private List<String> fallbackSupervisorUserIds = new ArrayList<>();
     private int maxDepartmentDepth = 20;
@@ -45,13 +45,8 @@ public class DingTalkProperties {
         return robotCode;
     }
 
-    public String getOaProcessCode() {
-        return oaProcessCode;
-    }
-
-    public void setOaProcessCode(String oaProcessCode) {
-        this.oaProcessCode = oaProcessCode;
-    }
+    public String getOaFormUrl() { return oaFormUrl; }
+    public void setOaFormUrl(String oaFormUrl) { this.oaFormUrl = oaFormUrl; }
 
     public String getOaAttachmentFieldName() { return oaAttachmentFieldName; }
     public void setOaAttachmentFieldName(String oaAttachmentFieldName) { this.oaAttachmentFieldName = oaAttachmentFieldName; }

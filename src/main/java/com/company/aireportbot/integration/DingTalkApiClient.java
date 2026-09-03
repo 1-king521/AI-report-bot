@@ -4,9 +4,7 @@ import com.company.aireportbot.config.DingTalkProperties;
 import com.company.aireportbot.domain.EmployeeProfile;
 import com.company.aireportbot.domain.SendResult;
 import com.company.aireportbot.domain.UserSummary;
-import com.company.aireportbot.domain.OaStartResult;
 import com.company.aireportbot.entity.FilingRecord;
-import com.company.aireportbot.entity.AttachmentDraft;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -34,7 +32,6 @@ public class DingTalkApiClient implements OrganizationDirectory, RobotGateway, O
     private static final String USER_URL = "https://oapi.dingtalk.com/topapi/v2/user/get?access_token={token}";
     private static final String DEPT_URL = "https://oapi.dingtalk.com/topapi/v2/department/get?access_token={token}";
     private static final String SINGLE_CHAT_URL = "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend";
-    private static final String OA_CREATE_URL = "https://api.dingtalk.com/v1.0/workflow/processInstances";
 
     private final DingTalkProperties properties;
     private final RestClient restClient;
@@ -50,10 +47,6 @@ public class DingTalkApiClient implements OrganizationDirectory, RobotGateway, O
         requireConfiguration("DINGTALK_CLIENT_ID", properties.getClientId());
         requireConfiguration("DINGTALK_CLIENT_SECRET", properties.getClientSecret());
         requireConfiguration("DINGTALK_ROBOT_CODE", properties.getRobotCode());
-        if (!StringUtils.hasText(properties.getOaProcessCode())) {
-            log.error("DINGTALK_OA_PROCESS_CODE is not configured: low-risk filings remain available, "
-                    + "but high-risk filings cannot create DingTalk OA approvals");
-        }
     }
 
     @Override
@@ -150,88 +143,35 @@ public class DingTalkApiClient implements OrganizationDirectory, RobotGateway, O
     }
 
     @Override
-    public OaStartResult startHighRiskApproval(FilingRecord filing) {
-        return startHighRiskApproval(filing, List.of());
+    public SendResult sendSingleChatMarkdown(String userId, String title, String markdown) {
+        if (!StringUtils.hasText(properties.getRobotCode())) return SendResult.failed("DINGTALK_ROBOT_CODE is not configured");
+        try {
+            String msgParam = objectMapper.writeValueAsString(Map.of("title", title, "text", markdown));
+            JsonNode response = restClient.post().uri(SINGLE_CHAT_URL)
+                    .header("x-acs-dingtalk-access-token", accessToken())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("robotCode", properties.getRobotCode(), "userIds", List.of(userId),
+                            "msgKey", "sampleMarkdown", "msgParam", msgParam))
+                    .retrieve().body(JsonNode.class);
+            if (response == null) return SendResult.failed("Empty DingTalk single chat response");
+            String errorCode = response.path("code").asText();
+            if (StringUtils.hasText(errorCode) && !"0".equals(errorCode)) {
+                return SendResult.failed("DingTalk single chat error " + errorCode + ": " + response.path("message").asText("Unknown error"));
+            }
+            return SendResult.ok();
+        } catch (RuntimeException | JsonProcessingException ex) {
+            log.error("Failed to send DingTalk markdown single chat to {}", userId, ex);
+            return SendResult.failed(ex.getMessage());
+        }
     }
 
     @Override
-    public OaStartResult startHighRiskApproval(FilingRecord filing, List<AttachmentDraft> attachments) {
-        if (!StringUtils.hasText(properties.getOaProcessCode())) {
-            log.error("Unable to create DingTalk OA approval for high-risk filing {}: "
-                    + "DINGTALK_OA_PROCESS_CODE is not configured", filing.getFilingNo());
-            return OaStartResult.notConfigured();
-        }
-        try {
-            String forms = objectMapper.writeValueAsString(List.of(
-                    Map.of("name", "使用AI平台/工具名称", "value", normalizeAiTool(filing.getAiTool()), "componentType", "DDSelectField"),
-                    Map.of("name", "内容说明", "value", filing.getPurpose()),
-                    Map.of("name", "使用场景描述", "value", filing.getUsageScenario()),
-                    Map.of("name", properties.getOaAttachmentFieldName(), "value", attachmentValue(attachments), "componentType", "DDAttachment")
-            ));
-            Map<String, Object> body = new java.util.LinkedHashMap<>();
-            body.put("processCode", properties.getOaProcessCode());
-            body.put("originatorUserId", filing.getReporterId());
-            body.put("deptId", filing.getDepartmentId());
-            body.put("formComponentValues", objectMapper.readTree(forms));
-            JsonNode response = restClient.post()
-                    .uri(OA_CREATE_URL)
-                    .header("x-acs-dingtalk-access-token", accessToken())
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(body)
-                    .retrieve().body(JsonNode.class);
-            if (response == null) {
-                return OaStartResult.failed("Empty OA response");
-            }
-            int errcode = response.path("errcode").asInt(0);
-            if (errcode != 0) {
-                return OaStartResult.failed("DingTalk OA error " + errcode + ": "
-                        + response.path("errmsg").asText("Unknown error"));
-            }
-            String instanceId = response.path("instanceId").asText();
-            if (!StringUtils.hasText(instanceId)) {
-                return OaStartResult.failed(response.path("errmsg").asText("OA instance id is empty"));
-            }
-            return OaStartResult.started(instanceId);
-        } catch (RuntimeException | JsonProcessingException ex) {
-            log.error("Failed to create DingTalk OA approval for {}", filing.getFilingNo(), ex);
-            return OaStartResult.failed(ex.getMessage());
-        }
+    public String highRiskApprovalUrl(FilingRecord filing) {
+        String template = properties.getOaFormUrl();
+        if (!StringUtils.hasText(template)) return "";
+        return template.replace("{filingNo}", filing.getFilingNo());
     }
 
-    private String riskAnswers(FilingRecord filing) {
-        return String.join(",", Boolean.toString(filing.isRiskQ1()), Boolean.toString(filing.isRiskQ2()),
-                Boolean.toString(filing.isRiskQ3()), Boolean.toString(filing.isRiskQ4()), Boolean.toString(filing.isRiskQ5()));
-    }
-
-    private String normalizeAiTool(String value) {
-        if (value == null) return "其他";
-        String normalized = value.trim().toLowerCase(java.util.Locale.ROOT);
-        if (normalized.contains("魔搭") || normalized.contains("modelscope")) return "魔搭社区";
-        if (normalized.contains("midjourney") || normalized.equals("mj")) return "MidJourney";
-        if (normalized.contains("可灵") || normalized.contains("kling")) return "可灵AI";
-        if (normalized.contains("dall")) return "DALL-E 3";
-        if (normalized.contains("neowow")) return "neowow";
-        if (normalized.contains("小云雀") || normalized.equals("云雀")) return "小云雀";
-        if (normalized.contains("漫屋") || normalized.contains("集合平台")) return "集合平台（漫屋）";
-        return "其他";
-    }
-
-    private String attachmentValue(List<AttachmentDraft> attachments) throws JsonProcessingException {
-        List<Map<String, Object>> values = new ArrayList<>();
-        for (AttachmentDraft attachment : attachments) {
-            if (!StringUtils.hasText(attachment.getOaFileId())) {
-                throw new IllegalStateException("Attachment has not been uploaded to OA: " + attachment.getFileName());
-            }
-            Map<String, Object> value = new java.util.LinkedHashMap<>();
-            value.put("spaceId", attachment.getSpaceId());
-            value.put("fileName", attachment.getFileName());
-            value.put("fileSize", String.valueOf(attachment.getFileSize() == null ? 0 : attachment.getFileSize()));
-            value.put("fileType", attachment.getFileType());
-            value.put("fileId", attachment.getOaFileId());
-            values.add(value);
-        }
-        return objectMapper.writeValueAsString(values);
-    }
 
     private void requireConfiguration(String name, String value) {
         if (!StringUtils.hasText(value)) {

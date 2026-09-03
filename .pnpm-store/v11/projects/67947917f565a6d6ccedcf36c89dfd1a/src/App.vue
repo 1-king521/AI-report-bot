@@ -10,22 +10,18 @@ import {
   ChevronRight,
   CircleAlert,
   FileText,
-  KeyRound,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
-  Settings,
   UserRound,
   X,
 } from 'lucide-vue-next'
 import {
   fetchFilingDetail,
   fetchFilings,
-  getApiSettings,
   retryNotification,
   retryOa,
-  saveApiSettings,
 } from './api'
 import { filingStatusMeta, notificationStatusMeta } from './status'
 import type { Filing, FilingDetail, FilingQuery, NotificationRecord, NotifyStatus, RiskLevel } from './types'
@@ -40,7 +36,6 @@ const detailLoading = ref(false)
 const detail = ref<FilingDetail | null>(null)
 const retryingId = ref<number | null>(null)
 const retryingOa = ref(false)
-const settingsVisible = ref(false)
 const filtersExpanded = ref(false)
 const dateRange = ref<[string, string] | null>(null)
 
@@ -55,12 +50,6 @@ const query = reactive<FilingQuery>({
   size: DEFAULT_PAGE_SIZE,
 })
 
-const apiSettings = getApiSettings()
-const settingsForm = reactive({
-  baseURL: apiSettings.baseURL,
-  adminKey: apiSettings.adminKey,
-})
-
 const activeFilterCount = computed(() => {
   return [query.reporterName, query.departmentName, query.notifyStatus, query.riskLevel, dateRange.value].filter(Boolean)
     .length
@@ -72,7 +61,7 @@ const formatTime = (value: string | null) => (value ? dayjs(value).format('YYYY-
 
 const getErrorMessage = (error: unknown) => {
   if (!axios.isAxiosError(error)) return '操作失败，请稍后重试'
-  if (error.response?.status === 401) return '管理密钥无效，请检查连接设置'
+  if (error.response?.status === 401) return '管理接口鉴权失败，请联系管理员'
   if (error.code === 'ECONNABORTED') return '请求超时，请检查后端服务'
   if (!error.response) return '无法连接后端服务，请确认服务已启动'
   const message = error.response.data?.message || error.response.data?.error
@@ -183,19 +172,6 @@ const handleRetryOa = async () => {
   }
 }
 
-const saveSettings = () => {
-  const baseURL = settingsForm.baseURL.trim()
-  if (!/^https?:\/\//.test(baseURL)) {
-    ElMessage.warning('请输入以 http:// 或 https:// 开头的接口地址')
-    return
-  }
-  saveApiSettings(baseURL, settingsForm.adminKey.trim())
-  settingsVisible.value = false
-  query.page = 0
-  ElMessage.success('连接设置已保存')
-  loadFilings()
-}
-
 const statusOptions: Array<{ value: NotifyStatus; label: string }> = Object.entries(
   filingStatusMeta,
 ).map(([value, meta]) => ({ value: value as NotifyStatus, label: meta.label }))
@@ -206,7 +182,13 @@ const riskOptions: Array<{ value: RiskLevel; label: string }> = [
 ]
 
 const riskAnswer = (value: boolean) => (value ? '风险信号' : '健康信号')
-const filingNotifyMeta = (filing: Filing) => filingStatusMeta[filing.notifyStatus]
+const filingNotifyMeta = (filing: Filing) => {
+  const meta = filingStatusMeta[filing.notifyStatus]
+  if (filing.riskLevel === 'HIGH' && filing.notifyStatus === 'NOT_REQUIRED') {
+    return { ...meta, label: '无需通知，需 OA' }
+  }
+  return meta
+}
 
 onMounted(loadFilings)
 </script>
@@ -229,10 +211,6 @@ onMounted(loadFilings)
         </button>
       </nav>
 
-      <button class="sidebar-settings" type="button" @click="settingsVisible = true">
-        <Settings :size="18" />
-        <span>连接设置</span>
-      </button>
     </aside>
 
     <main class="main-content">
@@ -243,9 +221,6 @@ onMounted(loadFilings)
           <p class="page-description">集中查看员工 AI 工具使用报备与主管通知结果</p>
         </div>
         <div class="header-actions">
-          <button class="icon-button mobile-settings" type="button" title="连接设置" @click="settingsVisible = true">
-            <Settings :size="19" />
-          </button>
           <button class="secondary-button" type="button" :disabled="loading" @click="loadFilings">
             <RefreshCw :size="17" :class="{ spinning: loading }" />
             <span>刷新</span>
@@ -321,9 +296,6 @@ onMounted(loadFilings)
           <strong>数据加载失败</strong>
           <p>{{ loadError }}</p>
           <div class="feedback-actions">
-            <button class="secondary-button" type="button" @click="settingsVisible = true">
-              <Settings :size="16" />连接设置
-            </button>
             <button class="primary-button" type="button" @click="loadFilings">
               <RefreshCw :size="16" />重新加载
             </button>
@@ -428,8 +400,8 @@ onMounted(loadFilings)
                 <span class="large-avatar">{{ detail.filing.reporterName.slice(0, 1) }}</span>
                 <div><strong>{{ detail.filing.reporterName }}</strong><span>{{ detail.filing.departmentName || '未填写部门' }}</span></div>
               </div>
-              <span class="status-badge large" :class="filingStatusMeta[detail.filing.notifyStatus].tone">
-                <span class="status-dot"></span>{{ filingStatusMeta[detail.filing.notifyStatus].label }}
+              <span class="status-badge large" :class="filingNotifyMeta(detail.filing).tone">
+                <span class="status-dot"></span>{{ filingNotifyMeta(detail.filing).label }}
               </span>
             </div>
             <dl class="detail-grid">
@@ -509,32 +481,5 @@ onMounted(loadFilings)
       </div>
     </el-drawer>
 
-    <el-dialog v-model="settingsVisible" class="settings-dialog" width="460px" align-center :show-close="false">
-      <template #header>
-        <div class="dialog-header">
-          <div><span class="drawer-kicker">系统配置</span><h2>连接设置</h2></div>
-          <button class="icon-button" type="button" title="关闭" @click="settingsVisible = false"><X :size="20" /></button>
-        </div>
-      </template>
-      <div class="settings-form">
-        <label>
-          <span>后端接口地址</span>
-          <el-input v-model="settingsForm.baseURL" placeholder="http://localhost:8080">
-            <template #prefix><Settings :size="16" /></template>
-          </el-input>
-        </label>
-        <label>
-          <span>管理 API Key</span>
-          <el-input v-model="settingsForm.adminKey" type="password" show-password placeholder="本地未配置时可留空">
-            <template #prefix><KeyRound :size="16" /></template>
-          </el-input>
-        </label>
-        <p class="settings-note">设置仅保存在当前浏览器会话中，关闭窗口后自动清除。</p>
-      </div>
-      <template #footer>
-        <button class="secondary-button" type="button" @click="settingsVisible = false">取消</button>
-        <button class="primary-button" type="button" @click="saveSettings">保存并连接</button>
-      </template>
-    </el-dialog>
   </div>
 </template>

@@ -27,10 +27,14 @@ public class ConversationService {
     private static final Logger log = LoggerFactory.getLogger(ConversationService.class);
     private static final Set<String> FILING_START_COMMANDS = Set.of("报备", "我要报备", "开始报备");
     private static final Set<String> GREETINGS = Set.of("你好", "您好", "嗨", "hello", "hi", "在吗");
+    private static final Set<String> CONTINUE_FILING_ANSWERS = Set.of("有", "还有", "继续", "是");
+    private static final Set<String> END_FILING_ANSWERS = Set.of("没有", "没了", "无", "结束", "否", "不用了", "取消");
     private static final Pattern LABELED_RISK_ANSWER = Pattern.compile(
             "(?i)Q\\s*([1-5])\\s*[:=：]\\s*([12])");
     private static final String FILING_GUIDE = "请告诉我你使用了什么 AI 工具、完成了什么事项，以及应用在什么场景。\n"
             + "例如：我使用 ChatGPT 撰写了竞品分析，用于公司内部产品决策。";
+    private static final String NEXT_FILING_PROMPT = "请问是否还有其他 AI 使用事项需要报备？\n"
+            + "回复“有”继续报备；回复“没有”结束本次会话。";
 
     private final ConversationSessionRepository sessionRepository;
     private final FilingService filingService;
@@ -61,6 +65,22 @@ public class ConversationService {
             if ("确认".equals(content)) { submit(existingSession, sessionWebhook); return; }
             if (isCancelOrModify(existingSession, content, userId, sessionWebhook)) return;
             robotGateway.replyToSession(sessionWebhook, "请回复“确认”提交 OA，回复“修改”重新填写，回复“取消”结束。" );
+            return;
+        }
+        if (existingSession != null && existingSession.getState() == ConversationState.WAITING_NEXT_FILING) {
+            if (CONTINUE_FILING_ANSWERS.contains(content)) {
+                existingSession.startNextFiling();
+                robotGateway.replyToSession(sessionWebhook, "好的，请继续填写下一项 AI 使用报备。\n" + FILING_GUIDE
+                        + "\n回复“取消”可结束本次报备。");
+                return;
+            }
+            if (END_FILING_ANSWERS.contains(content)) {
+                sessionRepository.delete(existingSession);
+                robotGateway.replyToSession(sessionWebhook, "本次报备已结束。");
+                return;
+            }
+            robotGateway.replyToSession(sessionWebhook,
+                    "请回复“有”继续报备，回复“没有”结束本次会话。");
             return;
         }
         if (!StringUtils.hasText(content)) {
@@ -110,12 +130,7 @@ public class ConversationService {
         }
         if (session != null && session.getState() == ConversationState.WAITING_RISK_CONFIRMATION
                 && "确认".equals(content)) {
-            if (session.riskSignalCount() >= 4) {
-                session.startOaConfirmation();
-                replyFinalConfirmation(session, sessionWebhook);
-            } else {
-                submit(session, sessionWebhook);
-            }
+            submit(session, sessionWebhook);
             return;
         }
 //如果没有会话就创建一个会话
@@ -231,37 +246,31 @@ public class ConversationService {
     }
 
     private String riskSummaryText(ConversationSession session) {
-        int count = session.riskSignalCount();
-        String level = count >= 4 ? "高风险" : "一般风险";
-        return "风险评估汇总：\n"
-                + "Q1 " + answerText(session.getRiskQ1()) + "\n"
-                + "Q2 " + answerText(session.getRiskQ2()) + "\n"
-                + "Q3 " + answerText(session.getRiskQ3()) + "\n"
-                + "Q4 " + answerText(session.getRiskQ4()) + "\n"
-                + "Q5 " + answerText(session.getRiskQ5()) + "\n"
-                + "风险信号：" + count + "/5\n系统判定：" + level
-                + "\n回复“确认”提交；回复“修改”重新填写；回复“取消”结束。";
-    }
-
-    private String answerText(Boolean riskSignal) {
-        return Boolean.TRUE.equals(riskSignal) ? "风险信号" : "健康信号";
+        String riskMessage = session.riskSignalCount() >= 4
+                ? "经风险评估，本次报备事项风险等级为高风险，须提交 OA 审批。"
+                : "经风险评估，本次报备事项风险等级为一般风险，将直接完成报备。";
+        return riskMessage + "\n"
+                + "回复“确认”提交；回复“修改”重新填写；回复“取消”结束本次报备。";
     }
 
     private void submit(ConversationSession session, String sessionWebhook) {
         try {
             FilingRegistrationResult result = filingService.register(session, List.of());
             boolean oaFailed = result.filing().getRiskLevel() == com.company.aireportbot.domain.RiskLevel.HIGH
-                    && result.filing().getOaStatus() != com.company.aireportbot.domain.OaStatus.PENDING;
+                    && (result.filing().getOaStatus() == com.company.aireportbot.domain.OaStatus.CREATE_FAILED
+                    || result.filing().getOaStatus() == com.company.aireportbot.domain.OaStatus.NOT_CONFIGURED);
             if (!oaFailed) {
-                sessionRepository.delete(session);
+                session.waitForNextFiling();
             } else {
                 session.startOaConfirmation();
             }
             String recipients = result.recipientNames().isEmpty()
                     ? "未找到主管，已记录待处理"
                     : String.join("、", result.recipientNames());
-            robotGateway.replyToSession(sessionWebhook,
-                    submissionText(result, recipients));
+            robotGateway.replyToSession(sessionWebhook, submissionText(result, recipients));
+            if (!oaFailed) {
+                robotGateway.replyToSession(sessionWebhook, NEXT_FILING_PROMPT);
+            }
         } catch (RuntimeException ex) {
             log.error("Unable to submit AI usage filing for user {}", session.getUserId(), ex);
             robotGateway.replyToSession(sessionWebhook, "报备暂未完成，请稍后回复“确认”重试。");
@@ -290,14 +299,17 @@ public class ConversationService {
 
     private String submissionText(FilingRegistrationResult result, String recipients) {
         if (result.filing().getRiskLevel() == com.company.aireportbot.domain.RiskLevel.HIGH) {
-            return "高风险报备已提交。\n报备编号：" + result.filing().getFilingNo()
+            String status = switch (result.filing().getOaStatus()) {
+                case WAITING_USER -> "已发送 OA 模板，请填写并提交后完成报备";
+                case SUBMITTED, PENDING -> "已提交";
+                case NOT_CONFIGURED -> "未配置 OA 模板入口";
+                case CREATE_FAILED -> "发送失败，可重试";
+                default -> "待处理";
+            };
+            return "高风险报备" + status + "。\n报备编号：" + result.filing().getFilingNo()
                     + "\n风险信号：" + result.filing().getRiskSignalCount() + "/5"
-                    + "\nOA 状态：" + switch (result.filing().getOaStatus()) {
-                        case PENDING -> "已发起，流程编号：" + result.filing().getOaProcessInstanceId();
-                        case NOT_CONFIGURED -> "未配置 OA 流程，已记录待处理";
-                        case CREATE_FAILED -> "创建失败，已记录待重试";
-                        default -> "待处理";
-                    };
+                    + "\nOA 状态：" + status
+                    + (result.filing().getOaProcessInstanceId() == null ? "" : "，流程编号：" + result.filing().getOaProcessInstanceId());
         }
         return "一般风险报备成功。\n报备编号：" + result.filing().getFilingNo()
                 + "\n通知对象：" + recipients

@@ -136,6 +136,13 @@ public class FilingRecord {
         }
     }
 
+    public void markOaWaitingUser() { oaStatus = OaStatus.WAITING_USER; oaErrorMessage = null; }
+    public void markOaSubmitted(String processInstanceId) {
+        oaStatus = OaStatus.SUBMITTED;
+        if (processInstanceId != null && !processInstanceId.isBlank()) oaProcessInstanceId = processInstanceId;
+        oaErrorMessage = null;
+    }
+
     public Long getId() { return id; }
     public String getFilingNo() { return filingNo; }
     public String getReporterId() { return reporterId; }

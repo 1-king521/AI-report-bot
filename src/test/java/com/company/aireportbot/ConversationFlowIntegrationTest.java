@@ -4,7 +4,6 @@ import com.company.aireportbot.domain.AiUsageExtraction;
 import com.company.aireportbot.domain.ConversationState;
 import com.company.aireportbot.domain.EmployeeProfile;
 import com.company.aireportbot.domain.NotifyStatus;
-import com.company.aireportbot.domain.OaStartResult;
 import com.company.aireportbot.domain.SendResult;
 import com.company.aireportbot.domain.UserSummary;
 import com.company.aireportbot.entity.FilingRecord;
@@ -15,8 +14,9 @@ import com.company.aireportbot.integration.RobotGateway;
 import com.company.aireportbot.repository.ConversationSessionRepository;
 import com.company.aireportbot.repository.FilingRecordRepository;
 import com.company.aireportbot.service.ConversationService;
-import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -26,9 +26,12 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest
 @Transactional
@@ -64,10 +67,8 @@ class ConversationFlowIntegrationTest {
         when(organizationDirectory.resolveSupervisors(any(EmployeeProfile.class)))
                 .thenReturn(List.of(new UserSummary("test-supervisor", "测试主管")));
         when(robotGateway.sendSingleChat(anyString(), anyString())).thenReturn(SendResult.ok());
-        when(oaGateway.startHighRiskApproval(any(FilingRecord.class))).thenAnswer(invocation -> {
-            FilingRecord filing = invocation.getArgument(0);
-            return OaStartResult.started("TEST-OA-" + filing.getFilingNo());
-        });
+        when(oaGateway.highRiskApprovalUrl(any(FilingRecord.class)))
+                .thenReturn("https://oa.example/form?filingNo={filingNo}");
     }
 
     @Test
@@ -96,7 +97,16 @@ class ConversationFlowIntegrationTest {
         assertThat(filings.getFirst().getPurpose()).isEqualTo("整理项目周报");
         assertThat(filings.getFirst().getUsageScenario()).isEqualTo("内部办公");
         assertThat(filings.getFirst().getNotifyStatus()).isEqualTo(NotifyStatus.SUCCESS);
-        assertThat(sessionRepository.findByUserId(userId)).isEmpty();
+        assertThat(sessionRepository.findByUserId(userId).orElseThrow().getState())
+                .isEqualTo(ConversationState.WAITING_NEXT_FILING);
+
+        ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+        verify(robotGateway, atLeastOnce()).replyToSession(eq("local-webhook"), messages.capture());
+        assertThat(messages.getAllValues()).endsWith(
+                "一般风险报备成功。\n报备编号：" + filings.getFirst().getFilingNo()
+                        + "\n通知对象：测试主管\n通知成功：1 人",
+                "请问是否还有其他 AI 使用事项需要报备？\n"
+                        + "回复“有”继续报备；回复“没有”结束本次会话。");
     }
 
     @Test
@@ -121,7 +131,8 @@ class ConversationFlowIntegrationTest {
         assertThat(filing.getAiTool()).isEqualTo("ChatGPT");
         assertThat(filing.getPurpose()).isEqualTo("撰写竞品分析");
         assertThat(filing.getUsageScenario()).isEqualTo("内部产品决策");
-        assertThat(sessionRepository.findByUserId(userId)).isEmpty();
+        assertThat(sessionRepository.findByUserId(userId).orElseThrow().getState())
+                .isEqualTo(ConversationState.WAITING_NEXT_FILING);
     }
 
     @Test
@@ -152,7 +163,8 @@ class ConversationFlowIntegrationTest {
         assertThat(filing.getAiTool()).isEqualTo("通义千问");
         assertThat(filing.getPurpose()).isEqualTo("整理项目周报");
         assertThat(filing.getUsageScenario()).isEqualTo("内部办公");
-        assertThat(sessionRepository.findByUserId(userId)).isEmpty();
+        assertThat(sessionRepository.findByUserId(userId).orElseThrow().getState())
+                .isEqualTo(ConversationState.WAITING_NEXT_FILING);
     }
 
     @Test
@@ -308,8 +320,7 @@ class ConversationFlowIntegrationTest {
         FilingRecord filing = filingRepository.findAll().getFirst();
         assertThat(filing.getRiskSignalCount()).isEqualTo(4);
         assertThat(filing.getRiskLevel()).isEqualTo(com.company.aireportbot.domain.RiskLevel.HIGH);
-        assertThat(filing.getOaStatus()).isEqualTo(com.company.aireportbot.domain.OaStatus.PENDING);
-        assertThat(filing.getOaProcessInstanceId()).startsWith("TEST-OA-");
+        assertThat(filing.getOaStatus()).isEqualTo(com.company.aireportbot.domain.OaStatus.WAITING_USER);
         assertThat(filing.getNotifyStatus()).isEqualTo(NotifyStatus.NOT_REQUIRED);
     }
 
@@ -335,6 +346,47 @@ class ConversationFlowIntegrationTest {
 
         assertThat(filingRepository.findAll()).hasSize(1);
         assertThat(filingRepository.findAll().getFirst().getRiskSignalCount()).isZero();
+    }
+
+    @Test
+    void canCreateMultipleFilingsAndEndConversation() {
+        String userId = "employee-multiple-filings";
+        String conversationId = "conversation-multiple-filings";
+        when(aiUsageInterpreter.interpret("我使用 ChatGPT 整理项目周报", null, null, null))
+                .thenReturn(Optional.of(new AiUsageExtraction(
+                        true, "ChatGPT", "整理项目周报", "内部办公", 0.98)));
+        when(aiUsageInterpreter.interpret("我使用豆包制作宣传文案", null, null, null))
+                .thenReturn(Optional.of(new AiUsageExtraction(
+                        true, "豆包", "制作宣传文案", "内部评审", 0.98)));
+
+        conversationService.handleIncoming(userId, conversationId, "local-webhook",
+                "我使用 ChatGPT 整理项目周报");
+        completeRiskAssessment(userId, conversationId);
+
+        var session = sessionRepository.findByUserId(userId).orElseThrow();
+        assertThat(session.getState()).isEqualTo(ConversationState.WAITING_NEXT_FILING);
+
+        conversationService.handleIncoming(userId, conversationId, "local-webhook", "有");
+
+        session = sessionRepository.findByUserId(userId).orElseThrow();
+        assertThat(session.getState()).isEqualTo(ConversationState.WAITING_DETAILS);
+        assertThat(session.getAiTool()).isNull();
+        assertThat(session.getPurpose()).isNull();
+        assertThat(session.getUsageScenario()).isNull();
+
+        conversationService.handleIncoming(userId, conversationId, "local-webhook",
+                "我使用豆包制作宣传文案");
+        completeRiskAssessment(userId, conversationId);
+
+        assertThat(filingRepository.findAll()).hasSize(2)
+                .extracting(FilingRecord::getAiTool)
+                .containsExactlyInAnyOrder("ChatGPT", "豆包");
+        assertThat(sessionRepository.findByUserId(userId).orElseThrow().getState())
+                .isEqualTo(ConversationState.WAITING_NEXT_FILING);
+
+        conversationService.handleIncoming(userId, conversationId, "local-webhook", "没有");
+
+        assertThat(sessionRepository.findByUserId(userId)).isEmpty();
     }
 
     private void completeRiskAssessment(String userId, String conversationId) {

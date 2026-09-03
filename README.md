@@ -29,9 +29,9 @@ Windows PowerShell / CMD：
 .\mvnw.cmd spring-boot:run
 ```
 
-健康检查：`GET http://localhost:8080/actuator/health`
+健康检查：`GET http://localhost:8081/actuator/health`
 
-报备列表：`GET http://localhost:8080/api/filings`
+报备列表：`GET http://localhost:8081/api/filings`
 
 ## 前端接口
 
@@ -54,7 +54,7 @@ $env:DINGTALK_ENABLED="true"
 $env:DINGTALK_CLIENT_ID="实际ClientID"
 $env:DINGTALK_CLIENT_SECRET="实际ClientSecret"
 $env:DINGTALK_ROBOT_CODE="实际RobotCode"
-$env:DINGTALK_OA_PROCESS_CODE="已发布审批模板的ProcessCode"
+$env:DINGTALK_OA_FORM_URL="https://your-oa.example/form?filingNo={filingNo}"
 $env:DINGTALK_FALLBACK_SUPERVISORS="兜底管理员userId"
 ```
 
@@ -64,7 +64,7 @@ $env:DINGTALK_FALLBACK_SUPERVISORS="兜底管理员userId"
 
 `DINGTALK_ROBOT_CODE` 通常与应用的 ClientID 相同，但请以钉钉开发者后台机器人配置页显示的 RobotCode 为准。应用还需要开通通讯录用户、部门读取权限以及机器人单聊消息权限。
 
-`DINGTALK_OA_PROCESS_CODE` 仅在高风险报备时使用。未配置时应用会记录错误日志，但低风险报备仍可正常通知主管；高风险报备会保存为 `NOT_CONFIGURED`，不会生成模拟流程编号。审批模板中的字段名称需要与后端发送的“报备编号”“报备人”“部门”“AI工具”“使用事项”“使用场景”“风险信号数量”“风险等级”“Q1-Q5答案”一致。
+高风险报备会向员工发送 `DINGTALK_OA_FORM_URL` 配置的 OA 模板入口（支持 `{filingNo}` 占位符），员工在 OA 中填写并提交后，由 OA 回调 `POST /oa/callback`（传入 `filingNo`、`processInstanceId`、`status=SUBMITTED`）将报备标记为完成。
 
 ## 配置大模型
 

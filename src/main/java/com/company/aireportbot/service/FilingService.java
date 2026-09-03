@@ -69,11 +69,14 @@ public class FilingService {
                 Boolean.TRUE.equals(session.getRiskQ5())));
 
         if (filing.getRiskLevel() == RiskLevel.HIGH) {
-            attachments.forEach(attachment -> attachment.attachToFiling(filing.getId()));
-            OaStartResult oaResult = attachments.isEmpty()
-                    ? oaGateway.startHighRiskApproval(filing)
-                    : oaGateway.startHighRiskApproval(filing, attachments);
-            filing.applyOaResult(oaResult);
+            String formUrl = oaGateway.highRiskApprovalUrl(filing);
+            if (StringUtils.hasText(formUrl)) {
+                SendResult sendResult = robotGateway.sendSingleChatMarkdown(session.getUserId(), "高风险报备待处理",
+                        "高风险报备需要填写 OA 审批模板，请点击下方链接完成填写并提交。\n\n"
+                                + "[点击填写 OA 审批](" + formUrl + ")\n\n报备编号：" + filing.getFilingNo());
+                if (sendResult.success()) filing.markOaWaitingUser();
+                else filing.applyOaResult(OaStartResult.failed(sendResult.errorMessage()));
+            } else filing.applyOaResult(OaStartResult.notConfigured());
             filing.updateNotifyStatus(NotifyStatus.NOT_REQUIRED);
             return new FilingRegistrationResult(filingRepository.save(filing), List.of(), 0);
         }
@@ -152,9 +155,29 @@ public class FilingService {
         if (filing.getRiskLevel() != RiskLevel.HIGH) {
             throw new IllegalArgumentException("Only high-risk filings have an OA approval");
         }
-        filing.applyOaResult(oaGateway.startHighRiskApproval(filing));
+        String formUrl = oaGateway.highRiskApprovalUrl(filing);
+        if (StringUtils.hasText(formUrl)) {
+            SendResult result = robotGateway.sendSingleChatMarkdown(filing.getReporterId(), "高风险报备待处理",
+                    "高风险报备需要填写 OA 审批模板，请点击下方链接完成填写并提交。\n\n"
+                            + "[点击填写 OA 审批](" + formUrl + ")\n\n报备编号：" + filing.getFilingNo());
+            if (result.success()) filing.markOaWaitingUser();
+            else filing.applyOaResult(OaStartResult.failed(result.errorMessage()));
+        } else filing.applyOaResult(OaStartResult.notConfigured());
         filing.updateNotifyStatus(NotifyStatus.NOT_REQUIRED);
         return filingRepository.save(filing);
+    }
+
+    @Transactional
+    public FilingRecord completeOa(String filingNo, String processInstanceId) {
+        FilingRecord filing = filingRepository.findByFilingNo(filingNo)
+                .orElseThrow(() -> new IllegalArgumentException("Filing record not found: " + filingNo));
+        if (filing.getRiskLevel() != RiskLevel.HIGH) throw new IllegalArgumentException("Only high-risk filings have OA");
+        if (filing.getOaStatus() != com.company.aireportbot.domain.OaStatus.SUBMITTED) {
+            filing.markOaSubmitted(processInstanceId);
+            filingRepository.save(filing);
+            robotGateway.sendSingleChat(filing.getReporterId(), "高风险报备已完成，OA 已提交。\n报备编号：" + filing.getFilingNo());
+        }
+        return filing;
     }
 
     @Transactional
