@@ -5,9 +5,13 @@ import com.company.aireportbot.domain.ConversationState;
 import com.company.aireportbot.domain.IncomingMessage;
 import com.company.aireportbot.entity.ConversationSession;
 import com.company.aireportbot.integration.AiUsageInterpreter;
+import com.company.aireportbot.integration.MentionInterpreter;
+import com.company.aireportbot.integration.MentionUserResolver;
 import com.company.aireportbot.integration.RobotGateway;
-import com.company.aireportbot.integration.OrganizationDirectory;
 import com.company.aireportbot.domain.PersonMention;
+import com.company.aireportbot.domain.ParsedMention;
+import com.company.aireportbot.domain.UserResolution;
+import com.company.aireportbot.config.AppProperties;
 import com.company.aireportbot.repository.ConversationSessionRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,6 +26,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.time.Duration;
+import java.time.LocalDateTime;
 
 @Service
 public class ConversationService {
@@ -33,8 +39,6 @@ public class ConversationService {
     private static final Set<String> END_FILING_ANSWERS = Set.of("没有", "没了", "无", "结束", "否", "不用了", "取消");
     private static final Pattern LABELED_RISK_ANSWER = Pattern.compile(
             "(?i)Q\\s*([1-5])\\s*[:=：]\\s*([12])");
-    private static final Pattern TEXT_MENTION = Pattern.compile(
-            "@([^@\\s，。；;：:]+(?:（[^）]+）|\\([^)]*\\))?)");
     private static final String FILING_GUIDE = "请告诉我你使用了什么 AI 工具、完成了什么事项，以及应用在什么场景。\n"
             + "例如：我使用 ChatGPT 撰写了竞品分析，用于公司内部产品决策。";
     private static final String NEXT_FILING_PROMPT = "请问是否还有其他 AI 使用事项需要报备？\n"
@@ -44,18 +48,24 @@ public class ConversationService {
     private final FilingService filingService;
     private final RobotGateway robotGateway;
     private final AiUsageInterpreter aiUsageInterpreter;
-    private final OrganizationDirectory organizationDirectory;
+    private final MentionInterpreter mentionInterpreter;
+    private final MentionUserResolver mentionUserResolver;
+    private final AppProperties appProperties;
 
     public ConversationService(ConversationSessionRepository sessionRepository,
                                FilingService filingService,
                                RobotGateway robotGateway,
                                AiUsageInterpreter aiUsageInterpreter,
-                               OrganizationDirectory organizationDirectory) {
+                               MentionInterpreter mentionInterpreter,
+                               MentionUserResolver mentionUserResolver,
+                               AppProperties appProperties) {
         this.sessionRepository = sessionRepository;
         this.filingService = filingService;
         this.robotGateway = robotGateway;
         this.aiUsageInterpreter = aiUsageInterpreter;
-        this.organizationDirectory = organizationDirectory;
+        this.mentionInterpreter = mentionInterpreter;
+        this.mentionUserResolver = mentionUserResolver;
+        this.appProperties = appProperties;
     }
 
     @Transactional
@@ -67,11 +77,24 @@ public class ConversationService {
     public void handleIncoming(String userId, String conversationId, String sessionWebhook, IncomingMessage message) {
         String rawContent = message.content();
         String content = rawContent == null ? "" : rawContent.trim();
-        List<PersonMention> resolvedMentions = resolveTextMentions(userId, content, message.mentions(), sessionWebhook);
-        if (resolvedMentions == null) return;
-        content = removeMentionText(content, resolvedMentions);
-        message = new IncomingMessage(content, resolvedMentions, message.file());
         ConversationSession existingSession = sessionRepository.findByUserId(userId).orElse(null);
+        if (existingSession != null && isExpiredByTime(existingSession)) {
+            sessionRepository.delete(existingSession);
+            existingSession = null;
+            robotGateway.replyToSession(sessionWebhook, "上一次报备会话因长时间未操作已超时结束，请重新开始报备。\n" + FILING_GUIDE);
+            return;
+        }
+        boolean hasTextualMention = content.contains("@");
+        if (hasTextualMention && existingSession != null
+                && !canCaptureMentions(existingSession.getState())) {
+            robotGateway.replyToSession(sessionWebhook,
+                    "当前报备已进入风险评估或提交流程，暂不能添加额外抄送人。请回复“修改”后重新添加。");
+            return;
+        }
+        ResolvedMentionMessage resolvedMessage = resolveMentions(userId, content, sessionWebhook);
+        if (resolvedMessage == null) return;
+        content = resolvedMessage.content();
+        message = new IncomingMessage(message.messageId(), content, resolvedMessage.mentions(), message.file());
         if (existingSession != null && existingSession.getState() == ConversationState.WAITING_OA_CONFIRMATION) {
             if ("确认".equals(content)) { submit(existingSession, sessionWebhook); return; }
             if (isCancelOrModify(existingSession, content, userId, sessionWebhook)) return;
@@ -103,17 +126,12 @@ public class ConversationService {
                     .toList();
             session.addMentions(recipients);
 
-            String contentWithoutMentions = removeMentionText(content, message.mentions());
-            if (!StringUtils.hasText(contentWithoutMentions)) {
-                if (recipients.isEmpty()) {
-                    robotGateway.replyToSession(sessionWebhook, "不能将自己添加为额外抄送人。\n" + confirmationOrGuide(session));
+            if (!StringUtils.hasText(content)) {
+                if (session.getState() == ConversationState.WAITING_CONFIRMATION) {
+                    robotGateway.replyToSession(sessionWebhook, confirmationText(session));
                 } else {
-                    robotGateway.replyToSession(sessionWebhook, confirmationOrGuide(session));
+                    robotGateway.replyToSession(sessionWebhook, mentionOnlyReply(session, recipients));
                 }
-                return;
-            }
-            if (recipients.isEmpty() && !StringUtils.hasText(content)) {
-                robotGateway.replyToSession(sessionWebhook, "不能将自己添加为额外抄送人。\n" + confirmationOrGuide(session));
                 return;
             }
         }
@@ -124,9 +142,14 @@ public class ConversationService {
 
         ConversationSession session = sessionRepository.findByUserId(userId).orElse(null);
         if (isGreeting(content)) {
-            session = ensureSession(userId, conversationId, session);
-            robotGateway.replyToSession(sessionWebhook, "你好！我可以帮你完成 AI 使用报备。\n" + FILING_GUIDE
-                    + "\n回复“取消”可结束当前报备。");
+            if (session == null) {
+                ensureSession(userId, conversationId, null);
+                robotGateway.replyToSession(sessionWebhook, "你好！我可以帮你完成 AI 使用报备。\n" + FILING_GUIDE
+                        + "\n回复“取消”可结束当前报备。");
+            } else {
+                robotGateway.replyToSession(sessionWebhook,
+                        "你好，当前报备信息已保留。\n" + nextFilingPrompt(session));
+            }
             return;
         }
         if ("取消".equals(content) && session != null) {
@@ -181,7 +204,8 @@ public class ConversationService {
 
         if (extraction.isEmpty()) {
             robotGateway.replyToSession(sessionWebhook,
-                    "大模型异常，本次消息未写入报备。请稍后重新发送；回复“取消”可结束当前报备。");
+                    "大模型异常，本次消息未写入报备，已有报备信息已保留。\n"
+                            + nextFilingPrompt(session));
             return;
         }
 
@@ -189,8 +213,8 @@ public class ConversationService {
                 || (!extraction.get().hasAiTool() && !extraction.get().hasPurpose()
                 && !extraction.get().hasUsageScenario())) {
             robotGateway.replyToSession(sessionWebhook,
-                    "当前消息中没有识别到有效的报备信息。\n" + FILING_GUIDE
-                            + "\n当前报备内容未发生变化，回复“取消”可结束。");
+                    "当前消息中没有识别到新的报备信息，已有报备信息已保留。\n"
+                            + nextFilingPrompt(session));
             return;
         }
 
@@ -198,32 +222,52 @@ public class ConversationService {
         continueOrSubmit(session, sessionWebhook);
     }
 
-    private List<PersonMention> resolveTextMentions(String userId, String content,
-                                                     List<PersonMention> structured, String sessionWebhook) {
-        List<PersonMention> result = new ArrayList<>(structured == null ? List.of() : structured);
-        if (structured != null && !structured.isEmpty()) return result;
-        Matcher matcher = TEXT_MENTION.matcher(content);
-        while (matcher.find()) {
-            String display = matcher.group(1).trim();
-            String name = display.replaceFirst("[（(].*$", "").trim();
-            List<com.company.aireportbot.domain.UserSummary> matches;
-            try {
-                matches = organizationDirectory.searchUsersByName(name);
-            } catch (RuntimeException ex) {
-                log.warn("Unable to resolve text mention {}", display, ex);
-                robotGateway.replyToSession(sessionWebhook, "暂时无法查询 @" + display + "，请稍后重试。");
-                return null;
-            }
-            if (matches.size() != 1) {
-                robotGateway.replyToSession(sessionWebhook, matches.isEmpty()
-                        ? "未找到 @" + display + " 对应的钉钉用户，请确认姓名。"
-                        : "@" + display + " 匹配到多位用户，请补充更准确的姓名或工号。");
-                return null;
-            }
-            com.company.aireportbot.domain.UserSummary match = matches.get(0);
-            if (!userId.equals(match.userId())) result.add(new PersonMention(match.userId(), display));
+    private boolean isExpiredByTime(ConversationSession session) {
+        long timeoutMs = appProperties.getConversationTimeoutMs();
+        return timeoutMs > 0 && session.getUpdatedAt() != null
+                && session.getUpdatedAt().plus(Duration.ofMillis(timeoutMs)).isBefore(LocalDateTime.now());
+    }
+
+    private ResolvedMentionMessage resolveMentions(String userId, String content, String sessionWebhook) {
+        if (!content.contains("@")) {
+            return new ResolvedMentionMessage(content, List.of());
         }
-        return result;
+
+        Optional<List<ParsedMention>> interpreted = mentionInterpreter.interpret(content);
+        if (interpreted.isEmpty()) {
+            robotGateway.replyToSession(sessionWebhook,
+                    "大模型暂时无法解析 @人员，请稍后重试。");
+            return null;
+        }
+        List<ParsedMention> parsedMentions = interpreted.orElseThrow();
+        if (parsedMentions.isEmpty()) {
+            robotGateway.replyToSession(sessionWebhook,
+                    "未能从消息中识别出 @人员，请确认称呼后重试。");
+            return null;
+        }
+        List<PersonMention> result = new ArrayList<>();
+        String contentWithoutMentions = content;
+        for (ParsedMention parsed : parsedMentions) {
+            UserResolution resolution = mentionUserResolver.resolve(parsed);
+            if (resolution.status() != UserResolution.Status.FOUND || resolution.user() == null) {
+                robotGateway.replyToSession(sessionWebhook, resolutionMessage(parsed, resolution));
+                return null;
+            }
+            result.add(new PersonMention(resolution.user().userId(), resolution.user().name()));
+            contentWithoutMentions = contentWithoutMentions.replace("@" + parsed.rawMention(), "");
+        }
+        return new ResolvedMentionMessage(removeMentionCommandPrefix(contentWithoutMentions), List.copyOf(result));
+    }
+
+    private String resolutionMessage(ParsedMention mention, UserResolution resolution) {
+        return switch (resolution.status()) {
+            case NOT_FOUND -> "未找到 @" + mention.rawMention() + " 对应的用户，请确认姓名或花名。";
+            case AMBIGUOUS -> "@" + mention.rawMention() + " 匹配到多位用户，请补充更准确的信息。";
+            case MISSING_DINGTALK -> "已找到 @" + mention.rawMention()
+                    + "，但该账号尚未同步钉钉 userId，请联系管理员。";
+            case ERROR -> "暂时无法通过 Casdoor 查询 @" + mention.rawMention() + "，请稍后重试。";
+            case FOUND -> throw new IllegalStateException("FOUND resolution must include a user");
+        };
     }
 
     private boolean isGreeting(String content) {
@@ -242,42 +286,44 @@ public class ConversationService {
                 || state == ConversationState.WAITING_CONFIRMATION;
     }
 
-    private String removeMentionText(String content, List<com.company.aireportbot.domain.PersonMention> mentions) {
-        if (!StringUtils.hasText(content)) return "";
-        String result = content;
-        for (com.company.aireportbot.domain.PersonMention mention : mentions) {
-            if (mention == null) continue;
-            if (StringUtils.hasText(mention.name())) {
-                result = result.replace("@" + mention.name(), "");
-            }
-            result = result.replace("@" + mention.userId(), "");
-        }
-        return result.replaceAll("@[^\\s]+", "").trim();
+    private String removeMentionCommandPrefix(String content) {
+        String normalized = content == null ? "" : content.trim();
+        // “抄送：@某人” and “通知 @某人” are mention-only commands, not report content.
+        normalized = normalized.replaceFirst("^(?:抄送|通知|知会|发送给)\\s*[:：]?\\s*$", "");
+        return normalized.replaceFirst("[，,\\s]*(?:抄送|通知|知会|发送给)\\s*[:：]?\\s*$", "").trim();
     }
 
-    private String confirmationOrGuide(ConversationSession session) {
-        return session.isComplete() ? confirmationText(session) : FILING_GUIDE;
+    private record ResolvedMentionMessage(String content, List<PersonMention> mentions) {
+    }
+
+    private String mentionOnlyReply(ConversationSession session, List<PersonMention> recipients) {
+        String result = recipients.isEmpty()
+                ? "不能将自己添加为额外抄送人。"
+                : "已添加额外抄送：" + recipients.stream()
+                .map(PersonMention::name)
+                .reduce((left, right) -> left + "、" + right)
+                .orElse("");
+        return result + "\n" + nextFilingPrompt(session);
+    }
+
+    private String nextFilingPrompt(ConversationSession session) {
+        if (session.isComplete()) return confirmationText(session);
+        if (!StringUtils.hasText(session.getAiTool())) {
+            return "请问你使用的是哪个 AI 工具？例如：ChatGPT、通义千问。\n回复“取消”可结束本次报备。";
+        }
+        if (!StringUtils.hasText(session.getPurpose())) {
+            return "已识别 AI 工具：" + session.getAiTool()
+                    + "\n请说明使用该 AI 完成了什么事项。例如：撰写竞品分析。"
+                    + "\n回复“修改”可重新填写，回复“取消”可结束本次报备。";
+        }
+        return "已识别 AI 工具：" + session.getAiTool()
+                + "\n已识别使用事项：" + session.getPurpose()
+                + "\n请说明该 AI 产出应用在什么场景。例如：公司内部使用、客户交付或对外公开发布。"
+                + "\n回复“修改”可重新填写，回复“取消”可结束本次报备。";
     }
 
     private void continueOrSubmit(ConversationSession session, String sessionWebhook) {
-        if (session.isComplete()) {
-            robotGateway.replyToSession(sessionWebhook, confirmationText(session));
-            return;
-        }
-        if (!StringUtils.hasText(session.getAiTool())) {
-            robotGateway.replyToSession(sessionWebhook, "请问你使用的是哪个 AI 工具？例如：ChatGPT、通义千问。\n回复“取消”可结束本次报备。");
-        } else if (!StringUtils.hasText(session.getPurpose())) {
-            robotGateway.replyToSession(sessionWebhook,
-                    "已识别 AI 工具：" + session.getAiTool()
-                            + "\n请说明使用该 AI 完成了什么事项。例如：撰写竞品分析。"
-                            + "\n回复“修改”可重新填写，回复“取消”可结束本次报备。");
-        } else {
-            robotGateway.replyToSession(sessionWebhook,
-                    "已识别 AI 工具：" + session.getAiTool()
-                            + "\n已识别使用事项：" + session.getPurpose()
-                            + "\n请说明该 AI 产出应用在什么场景。例如：公司内部使用、客户交付或对外公开发布。"
-                            + "\n回复“修改”可重新填写，回复“取消”可结束本次报备。");
-        }
+        robotGateway.replyToSession(sessionWebhook, nextFilingPrompt(session));
     }
 
     private String confirmationText(ConversationSession session) {
@@ -289,6 +335,7 @@ public class ConversationService {
                 + "使用事项：" + session.getPurpose() + "\n"
                 + "使用场景：" + session.getUsageScenario() + "\n"
                 + "额外抄送：" + cc + "\n"
+                + "如需添加额外抄送，请直接@对应人员；没有请回复“确认”。\n"
                 + "回复“确认”进入风险评估，回复“修改”重新填写，回复“取消”结束。";
     }
 

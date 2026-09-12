@@ -1,12 +1,10 @@
 package com.company.aireportbot.dingtalk;
 
 import com.alibaba.fastjson2.JSONObject;
-import com.alibaba.fastjson2.JSONWriter;
 import com.company.aireportbot.config.DingTalkProperties;
 import com.company.aireportbot.service.ConversationService;
 import com.company.aireportbot.domain.IncomingFile;
 import com.company.aireportbot.domain.IncomingMessage;
-import com.company.aireportbot.domain.PersonMention;
 import com.dingtalk.open.app.api.OpenDingTalkClient;
 import com.dingtalk.open.app.api.OpenDingTalkStreamClientBuilder;
 import com.dingtalk.open.app.api.callback.OpenDingTalkCallbackListener;
@@ -19,7 +17,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.util.List;
-import java.util.ArrayList;
 
 @Component
 @ConditionalOnProperty(prefix = "dingtalk", name = "enabled", havingValue = "true")
@@ -90,26 +87,23 @@ public class DingTalkStreamLifecycle implements SmartLifecycle {
             String conversationId = request.getString("conversationId");
             JSONObject text = request.getJSONObject("text");
             String content = text == null ? null : text.getString("content");
-            List<PersonMention> mentions = parseMentions(request);
             IncomingFile file = parseFile(request);
 
-            // Structured diagnostics for parsed message fields.
             log.info("Received DingTalk bot message: msgtype={}, senderStaffId={}, conversationId={}, "
-                            + "content={}, rawAtUsers={}, parsedMentions={}, hasFile={}",
-                    request.getString("msgtype"), userId, conversationId, content,
-                    request.get("atUsers"), mentions, file != null);
+                            + "content={}, hasFile={}",
+                    request.getString("msgtype"), userId, conversationId, content, file != null);
 
             String sessionWebhook = request.getString("sessionWebhook");
             if (!StringUtils.hasText(userId)
-                    || (!StringUtils.hasText(content) && file == null && mentions.isEmpty())) {
-                log.warn("Ignored DingTalk message without senderStaffId, text, file, or mentions: "
-                        + "msgtype={}, senderStaffId={}, conversationId={}, rawAtUsers={}",
-                        request.getString("msgtype"), userId, conversationId, request.get("atUsers"));
+                    || (!StringUtils.hasText(content) && file == null)) {
+                log.warn("Ignored DingTalk message without senderStaffId, text, or file: "
+                                + "msgtype={}, senderStaffId={}, conversationId={}",
+                        request.getString("msgtype"), userId, conversationId);
                 return new JSONObject();
             }
             try {
                 conversationService.handleIncoming(userId, conversationId, sessionWebhook,
-                        new IncomingMessage(content, mentions, file));
+                        new IncomingMessage(content, List.of(), file));
             } catch (RuntimeException ex) {
                 log.error("Failed to handle DingTalk message from {}", userId, ex);
             }
@@ -132,23 +126,6 @@ public class DingTalkStreamLifecycle implements SmartLifecycle {
             if (!StringUtils.hasText(fileName) && !StringUtils.hasText(downloadCode) && !StringUtils.hasText(mediaId)) return null;
             return new IncomingFile(StringUtils.hasText(fileName) ? fileName : "未命名附件", downloadCode, mediaId,
                     source.getString("fileType"), source.getLong("fileSize"));
-        }
-
-        private List<PersonMention> parseMentions(JSONObject request) {
-            Object raw = request.get("atUsers");
-            if (!(raw instanceof List<?> values)) return List.of();
-            List<PersonMention> result = new ArrayList<>();
-            for (Object value : values) {
-                if (!(value instanceof JSONObject mention)) continue;
-                String userId = mention.getString("staffId");
-                if (!StringUtils.hasText(userId)) userId = mention.getString("dingtalkId");
-                if (!StringUtils.hasText(userId)) userId = mention.getString("userId");
-                if (StringUtils.hasText(userId)) {
-                    String name = mention.getString("name");
-                    result.add(new PersonMention(userId, StringUtils.hasText(name) ? name : userId));
-                }
-            }
-            return result;
         }
     }
 }
