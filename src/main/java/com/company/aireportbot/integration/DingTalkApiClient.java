@@ -2,6 +2,7 @@ package com.company.aireportbot.integration;
 
 import com.company.aireportbot.config.DingTalkProperties;
 import com.company.aireportbot.domain.EmployeeProfile;
+import com.company.aireportbot.domain.DepartmentSummary;
 import com.company.aireportbot.domain.SendResult;
 import com.company.aireportbot.domain.UserSummary;
 import com.company.aireportbot.entity.FilingRecord;
@@ -31,6 +32,7 @@ public class DingTalkApiClient implements OrganizationDirectory, RobotGateway, O
     private static final String TOKEN_URL = "https://api.dingtalk.com/v1.0/oauth2/accessToken";
     private static final String USER_URL = "https://oapi.dingtalk.com/topapi/v2/user/get?access_token={token}";
     private static final String DEPT_URL = "https://oapi.dingtalk.com/topapi/v2/department/get?access_token={token}";
+    private static final String USER_LIST_URL = "https://oapi.dingtalk.com/topapi/v2/user/list?access_token={token}";
     private static final String SINGLE_CHAT_URL = "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend";
 
     private final DingTalkProperties properties;
@@ -53,28 +55,24 @@ public class DingTalkApiClient implements OrganizationDirectory, RobotGateway, O
     public EmployeeProfile resolveEmployee(String userId) {
         JsonNode user = getUser(userId);
         String name = text(user, "name", userId);
-        Long deptId = firstLong(user.path("dept_id_list"));
-        if (deptId == null) {
-            return new EmployeeProfile(userId, name, null, null);
+        List<DepartmentSummary> departments = new ArrayList<>();
+        JsonNode departmentIds = user.path("dept_id_list");
+        if (departmentIds.isArray()) {
+            for (JsonNode departmentId : departmentIds) {
+                Long id = longValue(departmentId);
+                if (id == null) continue;
+                JsonNode department = getDepartment(id);
+                departments.add(new DepartmentSummary(id, text(department, "name", String.valueOf(id))));
+            }
         }
-        JsonNode dept = getDepartment(deptId);
-        return new EmployeeProfile(userId, name, deptId, text(dept, "name", String.valueOf(deptId)));
+        return new EmployeeProfile(userId, name, departments);
     }
 
     @Override
     public List<UserSummary> resolveSupervisors(EmployeeProfile employee) {
         Set<String> ids = new LinkedHashSet<>();
-        Long deptId = employee.primaryDepartmentId();
-        int depth = 0;
-        while (deptId != null && deptId > 0 && depth++ < properties.getMaxDepartmentDepth()) {
-            JsonNode dept = getDepartment(deptId);
-            managerIds(dept).stream()
-                    .filter(id -> !id.equals(employee.userId()))
-                    .forEach(ids::add);
-            if (!ids.isEmpty()) {
-                break;
-            }
-            deptId = longValue(dept.path("parent_id"));
+        for (DepartmentSummary department : employee.departments()) {
+            addSupervisorsFromDepartment(employee.userId(), department.id(), ids);
         }
         if (ids.isEmpty()) {
             properties.getFallbackSupervisorUserIds().stream()
@@ -92,6 +90,67 @@ public class DingTalkApiClient implements OrganizationDirectory, RobotGateway, O
             }
         }
         return result;
+    }
+
+    @Override
+    public List<UserSummary> searchUsersByName(String name) {
+        if (!StringUtils.hasText(name)) return List.of();
+        List<UserSummary> matches = new ArrayList<>();
+        Set<Long> departments = new LinkedHashSet<>();
+        collectDepartmentIds(properties.getOrganizationRootDepartmentId(), departments, 0);
+        for (Long departmentId : departments) {
+            long cursor = 0;
+            boolean more;
+            do {
+                JsonNode response = restClient.post().uri(USER_LIST_URL, accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(Map.of("dept_id", departmentId, "cursor", cursor, "size", 100,
+                                "contain_access_limit", true))
+                        .retrieve().body(JsonNode.class);
+                JsonNode result = checkedResult(response, "search users by name");
+                JsonNode users = result.path("list");
+                if (users.isArray()) for (JsonNode user : users) {
+                    String userName = text(user, "name", "");
+                    String userId = text(user, "userid", "");
+                    if (name.equals(userName) && StringUtils.hasText(userId)) {
+                        matches.add(new UserSummary(userId, userName));
+                    }
+                }
+                more = result.path("has_more").asBoolean(false);
+                cursor = result.path("next_cursor").asLong(-1);
+            } while (more && cursor >= 0);
+        }
+        Map<String, UserSummary> unique = new java.util.LinkedHashMap<>();
+        for (UserSummary match : matches) unique.putIfAbsent(match.userId(), match);
+        return new ArrayList<>(unique.values());
+    }
+
+    private void collectDepartmentIds(Long departmentId, Set<Long> result, int depth) {
+        if (departmentId == null || departmentId <= 0 || depth > properties.getMaxDepartmentDepth()
+                || !result.add(departmentId)) return;
+        JsonNode department = getDepartment(departmentId);
+        JsonNode children = department.path("sub_dept_id_list");
+        if (children.isArray()) for (JsonNode child : children) {
+            Long id = longValue(child);
+            if (id != null) collectDepartmentIds(id, result, depth + 1);
+        }
+    }
+
+    private void addSupervisorsFromDepartment(String employeeId, Long departmentId, Set<String> ids) {
+        int depth = 0;
+        Long currentDepartmentId = departmentId;
+        while (currentDepartmentId != null && currentDepartmentId > 0
+                && depth++ < properties.getMaxDepartmentDepth()) {
+            JsonNode department = getDepartment(currentDepartmentId);
+            List<String> managers = managerIds(department);
+            managers.stream()
+                    .filter(id -> !id.equals(employeeId))
+                    .forEach(ids::add);
+            if (managers.stream().anyMatch(id -> !id.equals(employeeId))) {
+                return;
+            }
+            currentDepartmentId = longValue(department.path("parent_id"));
+        }
     }
 
     @Override
@@ -246,10 +305,6 @@ public class DingTalkApiClient implements OrganizationDirectory, RobotGateway, O
             }
         }
         return result;
-    }
-
-    private Long firstLong(JsonNode array) {
-        return array.isArray() && !array.isEmpty() ? longValue(array.get(0)) : null;
     }
 
     private Long longValue(JsonNode value) {

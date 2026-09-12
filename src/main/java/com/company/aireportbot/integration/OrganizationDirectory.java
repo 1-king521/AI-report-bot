@@ -8,5 +8,6 @@ import java.util.List;
 public interface OrganizationDirectory {
     EmployeeProfile resolveEmployee(String userId);
     List<UserSummary> resolveSupervisors(EmployeeProfile employee);
-}
 
+    default List<UserSummary> searchUsersByName(String name) { return List.of(); }
+}

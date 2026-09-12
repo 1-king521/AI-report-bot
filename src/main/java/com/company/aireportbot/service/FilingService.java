@@ -28,8 +28,10 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -62,11 +64,16 @@ public class FilingService {
     public FilingRegistrationResult register(ConversationSession session, List<AttachmentDraft> attachments) {
         EmployeeProfile employee = organizationDirectory.resolveEmployee(session.getUserId());
         List<UserSummary> supervisors = organizationDirectory.resolveSupervisors(employee);
+        List<UserSummary> ccRecipients = session.getCcRecipients().stream()
+                .filter(recipient -> !recipient.userId().equals(session.getUserId()))
+                .toList();
+        List<UserSummary> allRecipients = mergeRecipients(supervisors, ccRecipients);
         FilingRecord filing = filingRepository.save(new FilingRecord(
                 nextFilingNo(), employee, session.getAiTool(), session.getPurpose(), session.getUsageScenario(),
                 Boolean.TRUE.equals(session.getRiskQ1()), Boolean.TRUE.equals(session.getRiskQ2()),
                 Boolean.TRUE.equals(session.getRiskQ3()), Boolean.TRUE.equals(session.getRiskQ4()),
                 Boolean.TRUE.equals(session.getRiskQ5())));
+        filing.setCcRecipients(ccRecipients);
 
         if (filing.getRiskLevel() == RiskLevel.HIGH) {
             String formUrl = oaGateway.highRiskApprovalUrl(filing);
@@ -77,18 +84,19 @@ public class FilingService {
                 if (sendResult.success()) filing.markOaWaitingUser();
                 else filing.applyOaResult(OaStartResult.failed(sendResult.errorMessage()));
             } else filing.applyOaResult(OaStartResult.notConfigured());
+            sendHighRiskCcNotifications(filing, ccRecipients);
             filing.updateNotifyStatus(NotifyStatus.NOT_REQUIRED);
             return new FilingRegistrationResult(filingRepository.save(filing), List.of(), 0);
         }
 
-        if (supervisors.isEmpty()) {
+        if (allRecipients.isEmpty()) {
             filing.updateNotifyStatus(NotifyStatus.NO_RECIPIENT);
             return new FilingRegistrationResult(filing, List.of(), 0);
         }
 
         List<String> names = new ArrayList<>();
         long successes = 0;
-        for (UserSummary supervisor : supervisors) {
+        for (UserSummary supervisor : allRecipients) {
             names.add(supervisor.name());
             NotificationRecord notification = notificationRepository.save(
                     new NotificationRecord(filing.getId(), supervisor));
@@ -96,10 +104,30 @@ public class FilingService {
             notification.applyResult(result);
             if (result.success()) successes++;
         }
-        filing.updateNotifyStatus(successes == supervisors.size()
+        filing.updateNotifyStatus(successes == allRecipients.size()
                 ? NotifyStatus.SUCCESS
                 : successes == 0 ? NotifyStatus.FAILED : NotifyStatus.PARTIAL_FAILURE);
         return new FilingRegistrationResult(filing, names, successes);
+    }
+
+    @SafeVarargs
+    private final List<UserSummary> mergeRecipients(List<UserSummary>... groups) {
+        Map<String, UserSummary> unique = new LinkedHashMap<>();
+        for (List<UserSummary> group : groups) {
+            if (group != null) group.forEach(item -> {
+                if (item != null && StringUtils.hasText(item.userId())) unique.putIfAbsent(item.userId(), item);
+            });
+        }
+        return List.copyOf(unique.values());
+    }
+
+    private void sendHighRiskCcNotifications(FilingRecord filing, List<UserSummary> recipients) {
+        for (UserSummary recipient : recipients) {
+            NotificationRecord notification = notificationRepository.save(
+                    new NotificationRecord(filing.getId(), recipient));
+            SendResult result = robotGateway.sendSingleChat(recipient.userId(), highRiskCcMessage(filing));
+            notification.applyResult(result);
+        }
     }
 
     @Transactional(readOnly = true)
@@ -110,7 +138,8 @@ public class FilingService {
             spec = spec.and((root, query, cb) -> cb.like(root.get("reporterName"), "%" + reporterName.trim() + "%"));
         }
         if (StringUtils.hasText(departmentName)) {
-            spec = spec.and((root, query, cb) -> cb.like(root.get("departmentName"), "%" + departmentName.trim() + "%"));
+            spec = spec.and((root, query, cb) -> cb.like(root.get("departments").as(String.class),
+                    "%" + departmentName.trim() + "%"));
         }
         if (status != null) {
             spec = spec.and((root, query, cb) -> cb.equal(root.get("notifyStatus"), status));
@@ -143,7 +172,10 @@ public class FilingService {
         NotificationRecord record = notificationRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Notification not found: " + id));
         FilingRecord filing = requireById(record.getFilingId());
-        SendResult result = robotGateway.sendSingleChat(record.getReceiverId(), supervisorMessage(filing));
+        boolean highRiskCc = filing.getRiskLevel() == RiskLevel.HIGH
+                && filing.getCcRecipients().stream().anyMatch(item -> item.userId().equals(record.getReceiverId()));
+        SendResult result = robotGateway.sendSingleChat(record.getReceiverId(),
+                highRiskCc ? highRiskCcMessage(filing) : supervisorMessage(filing));
         record.applyResult(result);
         refreshFilingNotifyStatus(filing);
         return record;
@@ -189,6 +221,10 @@ public class FilingService {
 
     private void refreshFilingNotifyStatus(FilingRecord filing) {
         List<NotificationRecord> all = notificationRepository.findByFilingIdOrderByIdAsc(filing.getId());
+        if (filing.getRiskLevel() == RiskLevel.HIGH) {
+            filing.updateNotifyStatus(NotifyStatus.NOT_REQUIRED);
+            return;
+        }
         long success = all.stream().filter(n -> n.getStatus() == NotificationStatus.SUCCESS).count();
         filing.updateNotifyStatus(success == all.size()
                 ? NotifyStatus.SUCCESS
@@ -210,5 +246,12 @@ public class FilingService {
                 + "使用事项：" + filing.getPurpose() + "\n"
                 + "使用场景：" + filing.getUsageScenario() + "\n"
                 + "报备时间：" + filing.getFilingTime().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+    }
+
+    private String highRiskCcMessage(FilingRecord filing) {
+        return "高风险 AI 使用报备知会\n"
+                + "报备人：" + filing.getReporterName() + "\n"
+                + "报备编号：" + filing.getFilingNo() + "\n"
+                + "OA 审批已发起，请知悉。";
     }
 }

@@ -1,11 +1,13 @@
 package com.company.aireportbot.entity;
 
+import com.company.aireportbot.domain.DepartmentSummary;
 import com.company.aireportbot.domain.EmployeeProfile;
 import com.company.aireportbot.domain.NotifyStatus;
 import com.company.aireportbot.domain.OaStartResult;
 import com.company.aireportbot.domain.OaStatus;
 import com.company.aireportbot.domain.RiskLevel;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -15,6 +17,11 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import com.company.aireportbot.domain.UserSummary;
 
 @Entity
 @Table(name = "filing_record")
@@ -33,11 +40,15 @@ public class FilingRecord {
     @Column(name = "reporter_name", nullable = false)
     private String reporterName;
 
-    @Column(name = "dept_id")
-    private Long departmentId;
+    @Convert(converter = DepartmentListConverter.class)
+    @Column(name = "departments_json", nullable = false, length = 10000)
+    private List<DepartmentSummary> departments = List.of();
 
-    @Column(name = "dept_name")
-    private String departmentName;
+    @Column(name = "cc_user_ids", length = 2000)
+    private String ccUserIds;
+
+    @Column(name = "cc_user_names", length = 2000)
+    private String ccUserNames;
 
     @Column(name = "ai_tool", nullable = false)
     private String aiTool;
@@ -98,8 +109,7 @@ public class FilingRecord {
         this.filingNo = filingNo;
         this.reporterId = profile.userId();
         this.reporterName = profile.name();
-        this.departmentId = profile.primaryDepartmentId();
-        this.departmentName = profile.primaryDepartmentName();
+        this.departments = profile.departments();
         this.aiTool = aiTool;
         this.purpose = purpose;
         this.usageScenario = usageScenario;
@@ -119,6 +129,27 @@ public class FilingRecord {
 
     public FilingRecord(String filingNo, EmployeeProfile profile, String aiTool, String purpose, String usageScenario) {
         this(filingNo, profile, aiTool, purpose, usageScenario, false, false, false, false, false);
+    }
+
+    public void setCcRecipients(List<UserSummary> recipients) {
+        Map<String, String> unique = new LinkedHashMap<>();
+        if (recipients != null) recipients.forEach(recipient -> {
+            if (recipient != null && recipient.userId() != null && !recipient.userId().isBlank()) {
+                unique.putIfAbsent(recipient.userId(), recipient.name() == null ? recipient.userId() : recipient.name());
+            }
+        });
+        ccUserIds = String.join(",", unique.keySet());
+        ccUserNames = String.join(",", unique.values());
+    }
+
+    public List<UserSummary> getCcRecipients() {
+        List<UserSummary> result = new ArrayList<>();
+        String[] ids = ccUserIds == null ? new String[0] : ccUserIds.split(",", -1);
+        String[] names = ccUserNames == null ? new String[0] : ccUserNames.split(",", -1);
+        for (int i = 0; i < ids.length; i++) {
+            if (!ids[i].isBlank()) result.add(new UserSummary(ids[i], i < names.length ? names[i] : ids[i]));
+        }
+        return result;
     }
 
     public void updateNotifyStatus(NotifyStatus notifyStatus) {
@@ -147,8 +178,13 @@ public class FilingRecord {
     public String getFilingNo() { return filingNo; }
     public String getReporterId() { return reporterId; }
     public String getReporterName() { return reporterName; }
-    public Long getDepartmentId() { return departmentId; }
-    public String getDepartmentName() { return departmentName; }
+    public Long getDepartmentId() {
+        return departments.isEmpty() ? null : departments.getFirst().id();
+    }
+    public String getDepartmentName() {
+        return departments.isEmpty() ? null : departments.getFirst().name();
+    }
+    public List<DepartmentSummary> getDepartments() { return departments; }
     public String getAiTool() { return aiTool; }
     public String getPurpose() { return purpose; }
     public String getUsageScenario() { return usageScenario; }

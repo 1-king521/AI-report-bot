@@ -11,6 +11,11 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import com.company.aireportbot.domain.PersonMention;
 
 @Entity
 @Table(name = "conversation_session")
@@ -38,6 +43,12 @@ public class ConversationSession {
 
     @Column(name = "usage_scenario", length = 1000)
     private String usageScenario;
+
+    @Column(name = "cc_user_ids", length = 2000)
+    private String ccUserIds;
+
+    @Column(name = "cc_user_names", length = 2000)
+    private String ccUserNames;
 
     @Column(name = "risk_q1")
     private Boolean riskQ1;
@@ -95,6 +106,35 @@ public class ConversationSession {
         touch();
     }
 
+    public void addMentions(List<PersonMention> mentions) {
+        if (mentions == null || mentions.isEmpty()) return;
+        Map<String, String> recipients = new LinkedHashMap<>();
+        String[] ids = ccUserIds == null ? new String[0] : ccUserIds.split(",", -1);
+        String[] names = ccUserNames == null ? new String[0] : ccUserNames.split(",", -1);
+        for (int i = 0; i < ids.length; i++) {
+            if (!ids[i].isBlank()) recipients.put(ids[i], i < names.length ? names[i] : ids[i]);
+        }
+        mentions.forEach(mention -> {
+            if (mention != null && mention.userId() != null && !mention.userId().isBlank()) {
+                recipients.putIfAbsent(mention.userId(), mention.name() == null || mention.name().isBlank()
+                        ? mention.userId() : mention.name());
+            }
+        });
+        ccUserIds = String.join(",", recipients.keySet());
+        ccUserNames = String.join(",", recipients.values());
+        touch();
+    }
+
+    public List<com.company.aireportbot.domain.UserSummary> getCcRecipients() {
+        List<com.company.aireportbot.domain.UserSummary> result = new ArrayList<>();
+        String[] ids = ccUserIds == null ? new String[0] : ccUserIds.split(",", -1);
+        String[] names = ccUserNames == null ? new String[0] : ccUserNames.split(",", -1);
+        for (int i = 0; i < ids.length; i++) {
+            if (!ids[i].isBlank()) result.add(new com.company.aireportbot.domain.UserSummary(ids[i], i < names.length ? names[i] : ids[i]));
+        }
+        return result;
+    }
+
     public boolean isComplete() {
         return aiTool != null && !aiTool.isBlank()
                 && purpose != null && !purpose.isBlank()
@@ -117,6 +157,8 @@ public class ConversationSession {
         this.aiTool = null;
         this.purpose = null;
         this.usageScenario = null;
+        this.ccUserIds = null;
+        this.ccUserNames = null;
         clearRiskAnswers();
         this.state = ConversationState.WAITING_DETAILS;
         touch();

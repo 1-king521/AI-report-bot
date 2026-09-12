@@ -16,6 +16,7 @@ public class DingTalkProperties {
     private String oaAttachmentFieldName = "附件上传（如有）";
     private List<String> fallbackSupervisorUserIds = new ArrayList<>();
     private int maxDepartmentDepth = 20;
+    private long organizationRootDepartmentId = 1L;
 
     public boolean isEnabled() {
         return enabled;
@@ -70,4 +71,7 @@ public class DingTalkProperties {
     public void setMaxDepartmentDepth(int maxDepartmentDepth) {
         this.maxDepartmentDepth = maxDepartmentDepth;
     }
+
+    public long getOrganizationRootDepartmentId() { return organizationRootDepartmentId; }
+    public void setOrganizationRootDepartmentId(long value) { this.organizationRootDepartmentId = value; }
 }

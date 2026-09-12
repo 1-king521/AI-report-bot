@@ -3,7 +3,10 @@ package com.company.aireportbot;
 import com.company.aireportbot.domain.AiUsageExtraction;
 import com.company.aireportbot.domain.ConversationState;
 import com.company.aireportbot.domain.EmployeeProfile;
+import com.company.aireportbot.domain.IncomingMessage;
 import com.company.aireportbot.domain.NotifyStatus;
+import com.company.aireportbot.domain.PersonMention;
+import com.company.aireportbot.domain.RiskLevel;
 import com.company.aireportbot.domain.SendResult;
 import com.company.aireportbot.domain.UserSummary;
 import com.company.aireportbot.entity.FilingRecord;
@@ -30,6 +33,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -107,6 +111,96 @@ class ConversationFlowIntegrationTest {
                         + "\n通知对象：测试主管\n通知成功：1 人",
                 "请问是否还有其他 AI 使用事项需要报备？\n"
                         + "回复“有”继续报备；回复“没有”结束本次会话。");
+    }
+
+    @Test
+    void notifiesSupervisorsAcrossAllDepartments() {
+        String userId = "employee-multi-department";
+        when(organizationDirectory.resolveEmployee(userId)).thenReturn(new EmployeeProfile(
+                userId, "多部门用户", List.of(
+                new com.company.aireportbot.domain.DepartmentSummary(1L, "技术部"),
+                new com.company.aireportbot.domain.DepartmentSummary(2L, "产品部"))));
+        when(organizationDirectory.resolveSupervisors(any(EmployeeProfile.class)))
+                .thenReturn(List.of(
+                        new UserSummary("supervisor-tech", "技术主管"),
+                        new UserSummary("supervisor-product", "产品主管")));
+        when(aiUsageInterpreter.interpret("我使用 ChatGPT 整理项目周报", null, null, null))
+                .thenReturn(Optional.of(new AiUsageExtraction(
+                        true, "ChatGPT", "整理项目周报", "内部办公", 0.98)));
+
+        conversationService.handleIncoming(userId, "conversation-multi-department", "local-webhook",
+                "我使用 ChatGPT 整理项目周报");
+        completeRiskAssessment(userId, "conversation-multi-department");
+
+        FilingRecord filing = filingRepository.findAll().getFirst();
+        assertThat(filing.getDepartments()).extracting("name")
+                .containsExactly("技术部", "产品部");
+        verify(robotGateway, times(1)).sendSingleChat(eq("supervisor-tech"), anyString());
+        verify(robotGateway, times(1)).sendSingleChat(eq("supervisor-product"), anyString());
+    }
+
+    @Test
+    void accumulatesMentionedRecipientsWhileCollectingDetailsAndNotifiesThemOnce() {
+        String userId = "employee-with-cc";
+        when(aiUsageInterpreter.interpret("我使用 ChatGPT", null, null, null))
+                .thenReturn(Optional.of(new AiUsageExtraction(true, "ChatGPT", null, null, 0.98)));
+        when(aiUsageInterpreter.interpret("整理项目周报", "ChatGPT", null, null))
+                .thenReturn(Optional.of(new AiUsageExtraction(true, null, "整理项目周报", null, 0.98)));
+        when(aiUsageInterpreter.interpret("公司内部使用", "ChatGPT", "整理项目周报", null))
+                .thenReturn(Optional.of(new AiUsageExtraction(true, null, null, "公司内部使用", 0.98)));
+
+        conversationService.handleIncoming(userId, "conversation-with-cc", "local-webhook",
+                new IncomingMessage("我使用 ChatGPT",
+                        List.of(new PersonMention("cc-001", "张三")), null));
+        conversationService.handleIncoming(userId, "conversation-with-cc", "local-webhook",
+                new IncomingMessage("整理项目周报",
+                        List.of(new PersonMention("cc-002", "李四")), null));
+        conversationService.handleIncoming(userId, "conversation-with-cc", "local-webhook",
+                new IncomingMessage("公司内部使用",
+                        List.of(new PersonMention("cc-001", "张三"), new PersonMention(userId, "自己")), null));
+
+        completeRiskAssessment(userId, "conversation-with-cc");
+
+        FilingRecord filing = filingRepository.findAll().getFirst();
+        assertThat(filing.getCcRecipients()).extracting("userId")
+                .containsExactly("cc-001", "cc-002");
+        verify(robotGateway, times(1)).sendSingleChat(eq("test-supervisor"), anyString());
+        verify(robotGateway, times(1)).sendSingleChat(eq("cc-001"), anyString());
+        verify(robotGateway, times(1)).sendSingleChat(eq("cc-002"), anyString());
+    }
+
+    @Test
+    void highRiskKeepsOaFlowAndSeparatelyNotifiesMentionedRecipients() {
+        String userId = "employee-high-risk-cc";
+        when(aiUsageInterpreter.interpret("我使用 ChatGPT 生成付费角色设定", null, null, null))
+                .thenReturn(Optional.of(new AiUsageExtraction(
+                        true, "ChatGPT", "生成付费角色设定", "对外发布", 0.98)));
+
+        conversationService.handleIncoming(userId, "conversation-high-risk-cc", "local-webhook",
+                new IncomingMessage("我使用 ChatGPT 生成付费角色设定",
+                        List.of(new PersonMention("cc-high", "风险知会人")), null));
+        completeRiskAssessment(userId, "conversation-high-risk-cc", "11111");
+
+        FilingRecord filing = filingRepository.findAll().getFirst();
+        assertThat(filing.getRiskLevel()).isEqualTo(RiskLevel.HIGH);
+        assertThat(filing.getCcRecipients()).extracting("userId").containsExactly("cc-high");
+        verify(robotGateway, times(1)).sendSingleChatMarkdown(eq(userId), eq("高风险报备待处理"), anyString());
+        verify(robotGateway, times(1)).sendSingleChat(eq("cc-high"), anyString());
+        verify(robotGateway, times(0)).sendSingleChat(eq("test-supervisor"), anyString());
+    }
+
+    @Test
+    void mentionOnlyMessageRespondsAndDoesNotAddReporterAsCc() {
+        String userId = "employee-self-mention";
+        conversationService.handleIncoming(userId, "conversation-self-mention", "local-webhook",
+                new IncomingMessage("我使用 ChatGPT 整理项目周报",
+                        List.of(), null));
+        conversationService.handleIncoming(userId, "conversation-self-mention", "local-webhook",
+                new IncomingMessage(" ", List.of(new PersonMention(userId, "坤坤")), null));
+
+        assertThat(sessionRepository.findByUserId(userId).orElseThrow().getCcRecipients()).isEmpty();
+        verify(robotGateway, times(1)).replyToSession(eq("local-webhook"),
+                org.mockito.ArgumentMatchers.contains("不能将自己添加为额外抄送人"));
     }
 
     @Test

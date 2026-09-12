@@ -59,6 +59,20 @@ const hasFilings = computed(() => filings.value.length > 0)
 
 const formatTime = (value: string | null) => (value ? dayjs(value).format('YYYY-MM-DD HH:mm') : '--')
 
+const departmentNames = (filing: Filing) => {
+  const departments = filing.departments || []
+  if (departments.length) return departments.map((department) => department.name || department.id || '--').join('、')
+  return filing.departmentName || '--'
+}
+
+const departmentIds = (filing: Filing) => {
+  const departments = filing.departments || []
+  if (departments.length) return departments.map((department) => department.id ?? '--').join('、')
+  return filing.departmentId ?? '--'
+}
+
+const ccNames = (filing: Filing) => filing.ccRecipients?.map((recipient) => recipient.name).join('、') || '无'
+
 const getErrorMessage = (error: unknown) => {
   if (!axios.isAxiosError(error)) return '操作失败，请稍后重试'
   if (error.response?.status === 401) return '管理接口鉴权失败，请联系管理员'
@@ -325,8 +339,8 @@ onMounted(loadFilings)
                 </div>
               </template>
             </el-table-column>
-            <el-table-column prop="departmentName" label="所属部门" min-width="140" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.departmentName || '--' }}</template>
+            <el-table-column label="所属部门" min-width="180" show-overflow-tooltip>
+              <template #default="{ row }">{{ departmentNames(row) }}</template>
             </el-table-column>
             <el-table-column prop="aiTool" label="AI 工具" min-width="125" show-overflow-tooltip />
             <el-table-column prop="purpose" label="使用事项" min-width="250" show-overflow-tooltip />
@@ -398,7 +412,7 @@ onMounted(loadFilings)
             <div class="overview-topline">
               <div class="detail-person">
                 <span class="large-avatar">{{ detail.filing.reporterName.slice(0, 1) }}</span>
-                <div><strong>{{ detail.filing.reporterName }}</strong><span>{{ detail.filing.departmentName || '未填写部门' }}</span></div>
+                <div><strong>{{ detail.filing.reporterName }}</strong><span>{{ departmentNames(detail.filing) }}</span></div>
               </div>
               <span class="status-badge large" :class="filingNotifyMeta(detail.filing).tone">
                 <span class="status-dot"></span>{{ filingNotifyMeta(detail.filing).label }}
@@ -408,7 +422,9 @@ onMounted(loadFilings)
               <div><dt>用户 ID</dt><dd>{{ detail.filing.reporterId }}</dd></div>
               <div><dt>报备时间</dt><dd>{{ formatTime(detail.filing.filingTime) }}</dd></div>
               <div><dt>AI 工具</dt><dd class="tool-value"><Bot :size="15" />{{ detail.filing.aiTool }}</dd></div>
-              <div><dt>部门 ID</dt><dd>{{ detail.filing.departmentId || '--' }}</dd></div>
+              <div><dt>所属部门</dt><dd>{{ departmentNames(detail.filing) }}</dd></div>
+              <div><dt>部门 ID</dt><dd>{{ departmentIds(detail.filing) }}</dd></div>
+              <div><dt>额外抄送</dt><dd>{{ ccNames(detail.filing) }}</dd></div>
               <div><dt>风险等级</dt><dd>{{ detail.filing.riskLevel === 'HIGH' ? '高风险' : '一般风险' }}</dd></div>
               <div><dt>风险信号</dt><dd>{{ detail.filing.riskSignalCount }}/5（规则 {{ detail.filing.riskRuleVersion }}）</dd></div>
               <div><dt>OA 状态</dt><dd>{{ detail.filing.oaStatus }} <button v-if="detail.filing.oaStatus === 'CREATE_FAILED'" class="retry-button" type="button" :disabled="retryingOa" @click="handleRetryOa">{{ retryingOa ? '正在重试' : '重试 OA' }}</button></dd></div>

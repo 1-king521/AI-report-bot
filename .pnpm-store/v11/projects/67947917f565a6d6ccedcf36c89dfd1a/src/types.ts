@@ -10,6 +10,16 @@ export type NotificationStatus = 'PENDING' | 'SUCCESS' | 'FAILED'
 export type RiskLevel = 'GENERAL' | 'HIGH'
 export type OaStatus = 'NOT_REQUIRED' | 'NOT_CONFIGURED' | 'PENDING' | 'CREATE_FAILED'
 
+export interface DepartmentSummary {
+  id: number | null
+  name: string | null
+}
+
+export interface UserSummary {
+  userId: string
+  name: string
+}
+
 export interface Filing {
   id: number
   filingNo: string
@@ -17,6 +27,8 @@ export interface Filing {
   reporterName: string
   departmentId: number | null
   departmentName: string | null
+  departments: DepartmentSummary[]
+  ccRecipients: UserSummary[]
   aiTool: string
   purpose: string
   usageScenario: string | null
