@@ -6,11 +6,15 @@ import com.company.aireportbot.domain.EmployeeProfile;
 import com.company.aireportbot.domain.IncomingMessage;
 import com.company.aireportbot.domain.NotifyStatus;
 import com.company.aireportbot.domain.PersonMention;
+import com.company.aireportbot.domain.ParsedMention;
 import com.company.aireportbot.domain.RiskLevel;
 import com.company.aireportbot.domain.SendResult;
+import com.company.aireportbot.domain.UserResolution;
 import com.company.aireportbot.domain.UserSummary;
 import com.company.aireportbot.entity.FilingRecord;
 import com.company.aireportbot.integration.AiUsageInterpreter;
+import com.company.aireportbot.integration.MentionInterpreter;
+import com.company.aireportbot.integration.MentionUserResolver;
 import com.company.aireportbot.integration.OaGateway;
 import com.company.aireportbot.integration.OrganizationDirectory;
 import com.company.aireportbot.integration.RobotGateway;
@@ -33,6 +37,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -54,6 +59,12 @@ class ConversationFlowIntegrationTest {
     private AiUsageInterpreter aiUsageInterpreter;
 
     @MockitoBean
+    private MentionInterpreter mentionInterpreter;
+
+    @MockitoBean
+    private MentionUserResolver mentionUserResolver;
+
+    @MockitoBean
     private OrganizationDirectory organizationDirectory;
 
     @MockitoBean
@@ -71,6 +82,8 @@ class ConversationFlowIntegrationTest {
         when(organizationDirectory.resolveSupervisors(any(EmployeeProfile.class)))
                 .thenReturn(List.of(new UserSummary("test-supervisor", "测试主管")));
         when(robotGateway.sendSingleChat(anyString(), anyString())).thenReturn(SendResult.ok());
+        when(robotGateway.sendSingleChatMarkdown(anyString(), anyString(), anyString()))
+                .thenReturn(SendResult.ok());
         when(oaGateway.highRiskApprovalUrl(any(FilingRecord.class)))
                 .thenReturn("https://oa.example/form?filingNo={filingNo}");
     }
@@ -148,22 +161,36 @@ class ConversationFlowIntegrationTest {
                 .thenReturn(Optional.of(new AiUsageExtraction(true, null, "整理项目周报", null, 0.98)));
         when(aiUsageInterpreter.interpret("公司内部使用", "ChatGPT", "整理项目周报", null))
                 .thenReturn(Optional.of(new AiUsageExtraction(true, null, null, "公司内部使用", 0.98)));
+        ParsedMention zhangSan = keywordMention("张三");
+        ParsedMention liSi = keywordMention("李四");
+        ParsedMention self = keywordMention("自己");
+        when(mentionInterpreter.interpret("我使用 ChatGPT @张三"))
+                .thenReturn(Optional.of(List.of(zhangSan)));
+        when(mentionInterpreter.interpret("整理项目周报 @李四"))
+                .thenReturn(Optional.of(List.of(liSi)));
+        when(mentionInterpreter.interpret("公司内部使用 @张三 @自己"))
+                .thenReturn(Optional.of(List.of(zhangSan, self)));
+        when(mentionUserResolver.resolve(zhangSan))
+                .thenReturn(UserResolution.found(new UserSummary("cc-001", "张三")));
+        when(mentionUserResolver.resolve(liSi))
+                .thenReturn(UserResolution.found(new UserSummary("cc-002", "李四")));
+        when(mentionUserResolver.resolve(self))
+                .thenReturn(UserResolution.found(new UserSummary(userId, "自己")));
 
         conversationService.handleIncoming(userId, "conversation-with-cc", "local-webhook",
-                new IncomingMessage("我使用 ChatGPT",
-                        List.of(new PersonMention("cc-001", "张三")), null));
+                new IncomingMessage("我使用 ChatGPT @张三",
+                        List.of(new PersonMention("wrong-at-user-id", "张三")), null));
         conversationService.handleIncoming(userId, "conversation-with-cc", "local-webhook",
-                new IncomingMessage("整理项目周报",
-                        List.of(new PersonMention("cc-002", "李四")), null));
+                new IncomingMessage("整理项目周报 @李四", List.of(), null));
         conversationService.handleIncoming(userId, "conversation-with-cc", "local-webhook",
-                new IncomingMessage("公司内部使用",
-                        List.of(new PersonMention("cc-001", "张三"), new PersonMention(userId, "自己")), null));
+                new IncomingMessage("公司内部使用 @张三 @自己", List.of(), null));
 
         completeRiskAssessment(userId, "conversation-with-cc");
 
         FilingRecord filing = filingRepository.findAll().getFirst();
         assertThat(filing.getCcRecipients()).extracting("userId")
                 .containsExactly("cc-001", "cc-002");
+        assertThat(filing.getCcRecipients()).extracting("userId").doesNotContain("wrong-at-user-id");
         verify(robotGateway, times(1)).sendSingleChat(eq("test-supervisor"), anyString());
         verify(robotGateway, times(1)).sendSingleChat(eq("cc-001"), anyString());
         verify(robotGateway, times(1)).sendSingleChat(eq("cc-002"), anyString());
@@ -175,10 +202,15 @@ class ConversationFlowIntegrationTest {
         when(aiUsageInterpreter.interpret("我使用 ChatGPT 生成付费角色设定", null, null, null))
                 .thenReturn(Optional.of(new AiUsageExtraction(
                         true, "ChatGPT", "生成付费角色设定", "对外发布", 0.98)));
+        ParsedMention recipient = keywordMention("风险知会人");
+        when(mentionInterpreter.interpret("我使用 ChatGPT 生成付费角色设定 @风险知会人"))
+                .thenReturn(Optional.of(List.of(recipient)));
+        when(mentionUserResolver.resolve(recipient))
+                .thenReturn(UserResolution.found(new UserSummary("cc-high", "风险知会人")));
 
         conversationService.handleIncoming(userId, "conversation-high-risk-cc", "local-webhook",
-                new IncomingMessage("我使用 ChatGPT 生成付费角色设定",
-                        List.of(new PersonMention("cc-high", "风险知会人")), null));
+                new IncomingMessage("我使用 ChatGPT 生成付费角色设定 @风险知会人",
+                        List.of(), null));
         completeRiskAssessment(userId, "conversation-high-risk-cc", "11111");
 
         FilingRecord filing = filingRepository.findAll().getFirst();
@@ -192,15 +224,50 @@ class ConversationFlowIntegrationTest {
     @Test
     void mentionOnlyMessageRespondsAndDoesNotAddReporterAsCc() {
         String userId = "employee-self-mention";
+        ParsedMention self = keywordMention("坤坤");
+        when(mentionInterpreter.interpret("@坤坤")).thenReturn(Optional.of(List.of(self)));
+        when(mentionUserResolver.resolve(self))
+                .thenReturn(UserResolution.found(new UserSummary(userId, "坤坤")));
         conversationService.handleIncoming(userId, "conversation-self-mention", "local-webhook",
-                new IncomingMessage("我使用 ChatGPT 整理项目周报",
-                        List.of(), null));
+                "我要报备");
         conversationService.handleIncoming(userId, "conversation-self-mention", "local-webhook",
-                new IncomingMessage(" ", List.of(new PersonMention(userId, "坤坤")), null));
+                new IncomingMessage("@坤坤", List.of(new PersonMention("wrong-id", "坤坤")), null));
 
         assertThat(sessionRepository.findByUserId(userId).orElseThrow().getCcRecipients()).isEmpty();
         verify(robotGateway, times(1)).replyToSession(eq("local-webhook"),
                 org.mockito.ArgumentMatchers.contains("不能将自己添加为额外抄送人"));
+    }
+
+    @Test
+    void mentionOnlyMessageKeepsKnownFieldsAndAsksOnlyForMissingScenario() {
+        String userId = "employee-mention-only";
+        when(aiUsageInterpreter.interpret("我用豆包写了总结", null, null, null))
+                .thenReturn(Optional.of(new AiUsageExtraction(true, "豆包", "写总结", null, 0.98)));
+        ParsedMention recipient = new ParsedMention(
+                "汪振宇（奇喵键盘侠）", "汪振宇（奇喵键盘侠）", "汪振宇", "奇喵键盘侠", null);
+        when(mentionInterpreter.interpret("@汪振宇（奇喵键盘侠）"))
+                .thenReturn(Optional.of(List.of(recipient)));
+        when(mentionUserResolver.resolve(recipient))
+                .thenReturn(UserResolution.found(new UserSummary("casdoor-dingtalk-id", "汪振宇（奇喵键盘侠）")));
+
+        conversationService.handleIncoming(userId, "conversation-mention-only", "local-webhook",
+                "我用豆包写了总结");
+        conversationService.handleIncoming(userId, "conversation-mention-only", "local-webhook",
+                new IncomingMessage("@汪振宇（奇喵键盘侠）",
+                        List.of(new PersonMention("ignored-at-user-id", "错误身份")), null));
+
+        var session = sessionRepository.findByUserId(userId).orElseThrow();
+        assertThat(session.getAiTool()).isEqualTo("豆包");
+        assertThat(session.getPurpose()).isEqualTo("写总结");
+        assertThat(session.getUsageScenario()).isNull();
+        assertThat(session.getCcRecipients()).extracting("userId")
+                .containsExactly("casdoor-dingtalk-id");
+        verify(aiUsageInterpreter, never()).interpret(
+                "@汪振宇（奇喵键盘侠）", "豆包", "写总结", null);
+        verify(robotGateway).replyToSession(eq("local-webhook"),
+                org.mockito.ArgumentMatchers.contains("已添加额外抄送：汪振宇（奇喵键盘侠）"));
+        verify(robotGateway, atLeastOnce()).replyToSession(eq("local-webhook"),
+                org.mockito.ArgumentMatchers.contains("请说明该 AI 产出应用在什么场景"));
     }
 
     @Test
@@ -262,33 +329,47 @@ class ConversationFlowIntegrationTest {
     }
 
     @Test
-    void greetingDuringActiveFilingDoesNotBecomeAiTool() {
+    void greetingDuringActiveFilingKeepsKnownFieldsAndAsksForMissingScenario() {
         String userId = "employee-greeting";
+        when(aiUsageInterpreter.interpret("我用豆包写了总结", null, null, null))
+                .thenReturn(Optional.of(new AiUsageExtraction(true, "豆包", "写总结", null, 0.98)));
         conversationService.handleIncoming(
-                userId, "conversation-greeting", "local-webhook", "我要报备");
+                userId, "conversation-greeting", "local-webhook", "我用豆包写了总结");
 
         conversationService.handleIncoming(
                 userId, "conversation-greeting", "local-webhook", "你好");
 
-        assertThat(sessionRepository.findByUserId(userId)).isPresent();
-        assertThat(sessionRepository.findByUserId(userId).orElseThrow().getAiTool()).isNull();
+        var session = sessionRepository.findByUserId(userId).orElseThrow();
+        assertThat(session.getAiTool()).isEqualTo("豆包");
+        assertThat(session.getPurpose()).isEqualTo("写总结");
+        assertThat(session.getUsageScenario()).isNull();
         assertThat(filingRepository.findAll()).isEmpty();
+        verify(aiUsageInterpreter, never()).interpret("你好", "豆包", "写总结", null);
+        verify(robotGateway).replyToSession(eq("local-webhook"),
+                org.mockito.ArgumentMatchers.contains("当前报备信息已保留"));
+        verify(robotGateway, atLeastOnce()).replyToSession(eq("local-webhook"),
+                org.mockito.ArgumentMatchers.contains("请说明该 AI 产出应用在什么场景"));
     }
 
     @Test
-    void llmFailureDoesNotWriteAnyFilingField() {
+    void llmFailureKeepsPreviouslyCollectedFields() {
         String userId = "employee-llm-failure";
+        when(aiUsageInterpreter.interpret("我用豆包写了总结", null, null, null))
+                .thenReturn(Optional.of(new AiUsageExtraction(true, "豆包", "写总结", null, 0.98)));
         conversationService.handleIncoming(
-                userId, "conversation-llm-failure", "local-webhook", "我要报备");
+                userId, "conversation-llm-failure", "local-webhook", "我用豆包写了总结");
 
         conversationService.handleIncoming(
                 userId, "conversation-llm-failure", "local-webhook",
-                "我使用豆包撰写了竞品分析");
+                "这句话让模型调用失败");
 
         assertThat(filingRepository.findAll()).isEmpty();
-        assertThat(sessionRepository.findByUserId(userId)).isPresent();
-        assertThat(sessionRepository.findByUserId(userId).orElseThrow().getAiTool()).isNull();
-        assertThat(sessionRepository.findByUserId(userId).orElseThrow().getPurpose()).isNull();
+        var session = sessionRepository.findByUserId(userId).orElseThrow();
+        assertThat(session.getAiTool()).isEqualTo("豆包");
+        assertThat(session.getPurpose()).isEqualTo("写总结");
+        assertThat(session.getUsageScenario()).isNull();
+        verify(robotGateway).replyToSession(eq("local-webhook"),
+                org.mockito.ArgumentMatchers.contains("已有报备信息已保留"));
     }
 
     @Test
@@ -304,6 +385,29 @@ class ConversationFlowIntegrationTest {
         assertThat(filingRepository.findAll()).isEmpty();
         assertThat(sessionRepository.findByUserId(userId).orElseThrow().getAiTool()).isNull();
         assertThat(sessionRepository.findByUserId(userId).orElseThrow().getPurpose()).isNull();
+    }
+
+    @Test
+    void unrelatedMessageKeepsKnownFieldsAndContinuesFromCurrentProgress() {
+        String userId = "employee-unrelated-message";
+        when(aiUsageInterpreter.interpret("我用豆包写了总结", null, null, null))
+                .thenReturn(Optional.of(new AiUsageExtraction(true, "豆包", "写总结", null, 0.98)));
+        when(aiUsageInterpreter.interpret("今天天气不错", "豆包", "写总结", null))
+                .thenReturn(Optional.of(new AiUsageExtraction(false, null, null, null, 0.99)));
+
+        conversationService.handleIncoming(userId, "conversation-unrelated", "local-webhook",
+                "我用豆包写了总结");
+        conversationService.handleIncoming(userId, "conversation-unrelated", "local-webhook",
+                "今天天气不错");
+
+        var session = sessionRepository.findByUserId(userId).orElseThrow();
+        assertThat(session.getAiTool()).isEqualTo("豆包");
+        assertThat(session.getPurpose()).isEqualTo("写总结");
+        assertThat(session.getUsageScenario()).isNull();
+        verify(robotGateway).replyToSession(eq("local-webhook"),
+                org.mockito.ArgumentMatchers.contains("没有识别到新的报备信息，已有报备信息已保留"));
+        verify(robotGateway, atLeastOnce()).replyToSession(eq("local-webhook"),
+                org.mockito.ArgumentMatchers.contains("请说明该 AI 产出应用在什么场景"));
     }
 
     @Test
@@ -497,5 +601,9 @@ class ConversationFlowIntegrationTest {
         } else {
             conversationService.handleIncoming(userId, conversationId, "local-webhook", "确认");
         }
+    }
+
+    private ParsedMention keywordMention(String value) {
+        return new ParsedMention(value, null, null, null, value);
     }
 }

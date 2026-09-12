@@ -7,7 +7,7 @@ import type {
   PageResponse,
 } from './types'
 
-const request = axios.create({ baseURL: 'http://localhost:8081', timeout: 15000 })
+const request = axios.create({ baseURL: 'http://192.168.13.71:8081', timeout: 15000 })
 
 export const fetchFilings = async (query: FilingQuery) => {
   const params = Object.fromEntries(

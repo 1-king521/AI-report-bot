@@ -6,3 +6,6 @@ data/
 logs/
 .env
 /src/main/resources/application-llm.yml
+.m2-repository/
+.m2/
+.pnpm-store/
