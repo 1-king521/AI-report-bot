@@ -10,6 +10,7 @@ import {
   ChevronRight,
   CircleAlert,
   FileText,
+  LogOut,
   RefreshCw,
   RotateCcw,
   Search,
@@ -20,6 +21,8 @@ import {
 import {
   fetchFilingDetail,
   fetchFilings,
+  fetchCurrentUser, loginWithCasdoor, logout,
+  fetchAdminUsers, addAdminUser, setAdminEnabled, deleteAdminUser, searchAdminCandidates,
   retryNotification,
   retryOa,
 } from './api'
@@ -38,6 +41,16 @@ const retryingId = ref<number | null>(null)
 const retryingOa = ref(false)
 const filtersExpanded = ref(false)
 const dateRange = ref<[string, string] | null>(null)
+const currentUser = ref<{displayName: string; username: string} | null>(null)
+const authLoading = ref(true)
+const authError = ref('')
+const activeView = ref<'filings' | 'admins'>('filings')
+const admins = ref<any[]>([])
+const adminDialog = ref(false)
+const adminKeyword = ref('')
+const candidates = ref<any[]>([])
+const selectedCandidate = ref<any | null>(null)
+const adminLoading = ref(false)
 
 const query = reactive<FilingQuery>({
   reporterName: '',
@@ -204,11 +217,34 @@ const filingNotifyMeta = (filing: Filing) => {
   return meta
 }
 
-onMounted(loadFilings)
+const start = async () => {
+  try { currentUser.value = await fetchCurrentUser(); await loadFilings() }
+  catch (error) { if (axios.isAxiosError(error) && error.response?.status === 401) authError.value = '请先使用 Casdoor 登录' ; else authError.value = '无法验证登录状态' }
+  finally { authLoading.value = false }
+}
+const handleLogout = async () => {
+  try {
+    await logout()
+  } catch {
+    // The local session may already have expired; clear the UI state either way.
+  } finally {
+    currentUser.value = null
+    authError.value = '已退出登录'
+  }
+}
+const loadAdmins = async () => { adminLoading.value = true; try { admins.value = await fetchAdminUsers() } catch (e) { ElMessage.error(getErrorMessage(e)) } finally { adminLoading.value = false } }
+const searchCandidates = async () => { if (adminKeyword.value.trim().length < 2) return; try { candidates.value = await searchAdminCandidates(adminKeyword.value) } catch (e) { ElMessage.error(getErrorMessage(e)) } }
+const saveAdmin = async () => { if (!selectedCandidate.value) return; try { await addAdminUser(selectedCandidate.value); adminDialog.value = false; selectedCandidate.value = null; adminKeyword.value = ''; await loadAdmins(); ElMessage.success('管理员已添加') } catch (e) { ElMessage.error(getErrorMessage(e)) } }
+const toggleAdmin = async (item: any) => { if (currentUser.value?.username === item.username && item.enabled) { ElMessage.warning('不能禁用当前登录账号'); return } try { await setAdminEnabled(item.id, !item.enabled); await loadAdmins() } catch (e) { ElMessage.error(getErrorMessage(e)) } }
+const removeAdmin = async (item: any) => { try { await ElMessageBox.confirm(`确定删除管理员 ${item.displayName || item.username} 吗？`, '删除确认', { type: 'warning' }); await deleteAdminUser(item.id); await loadAdmins() } catch (e) { if (e !== 'cancel') ElMessage.error(getErrorMessage(e)) } }
+onMounted(start)
 </script>
 
 <template>
   <div class="app-shell">
+    <div v-if="authLoading" class="feedback-state"><strong>正在验证登录状态…</strong></div>
+    <div v-else-if="!currentUser" class="feedback-state error-state"><strong>{{ authError }}</strong><button class="primary-button" type="button" @click="loginWithCasdoor">使用 Casdoor 登录</button></div>
+    <template v-else>
     <aside class="sidebar">
       <div class="brand-mark" aria-label="AI 报备管理">
         <div class="brand-icon"><Bot :size="20" /></div>
@@ -219,16 +255,33 @@ onMounted(loadFilings)
       </div>
 
       <nav class="side-nav" aria-label="主导航">
-        <button class="nav-item active" type="button">
+        <button class="nav-item" :class="{ active: activeView === 'filings' }" type="button" @click="activeView = 'filings'">
           <FileText :size="18" />
           <span>报备记录</span>
         </button>
+        <button class="nav-item" :class="{ active: activeView === 'admins' }" type="button" @click="activeView = 'admins'; loadAdmins()">
+          <UserRound :size="18" /><span>管理员配置</span>
+        </button>
       </nav>
+
+      <div class="sidebar-account">
+        <div class="account-summary">
+          <span class="account-avatar">{{ currentUser.displayName.slice(0, 1) }}</span>
+          <div class="account-copy">
+            <strong>{{ currentUser.displayName }}</strong>
+            <span>{{ currentUser.username }}</span>
+          </div>
+        </div>
+        <button class="logout-button" type="button" @click="handleLogout">
+          <LogOut :size="16" />
+          <span>退出登录</span>
+        </button>
+      </div>
 
     </aside>
 
     <main class="main-content">
-      <header class="page-header">
+      <header v-if="activeView === 'filings'" class="page-header">
         <div>
           <p class="eyebrow">REPORTING MANAGEMENT</p>
           <h1>报备记录</h1>
@@ -242,7 +295,7 @@ onMounted(loadFilings)
         </div>
       </header>
 
-      <section class="filter-panel" aria-label="报备筛选">
+      <section v-if="activeView === 'filings'" class="filter-panel" aria-label="报备筛选">
         <div class="filter-row primary-filters">
           <el-input
             v-model="query.reporterName"
@@ -296,7 +349,7 @@ onMounted(loadFilings)
         </div>
       </section>
 
-      <section class="data-section">
+      <section v-if="activeView === 'filings'" class="data-section">
         <div class="section-toolbar">
           <div class="result-summary">
             <span>全部报备</span>
@@ -393,7 +446,20 @@ onMounted(loadFilings)
           />
         </div>
       </section>
+      <section v-else class="data-section admin-section">
+        <header class="page-header"><div><p class="eyebrow">ACCESS CONTROL</p><h1>管理员配置</h1><p class="page-description">管理允许进入本系统的 Casdoor 用户</p></div><button class="primary-button" type="button" @click="adminDialog = true"><UserRound :size="16" />新增管理员</button></header>
+        <el-table v-loading="adminLoading" :data="admins" empty-text="暂无管理员" row-key="id">
+          <el-table-column prop="displayName" label="姓名" min-width="150" />
+          <el-table-column prop="username" label="用户名" min-width="150" />
+          <el-table-column prop="casdoorUserId" label="Casdoor 用户 ID" min-width="220" />
+          <el-table-column prop="email" label="邮箱" min-width="200" />
+          <el-table-column label="状态" width="100"><template #default="{ row }"><el-tag :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '禁用' }}</el-tag></template></el-table-column>
+          <el-table-column label="操作" width="180"><template #default="{ row }"><el-button link type="primary" @click="toggleAdmin(row)">{{ row.enabled ? '禁用' : '启用' }}</el-button><el-button link type="danger" @click="removeAdmin(row)">删除</el-button></template></el-table-column>
+        </el-table>
+      </section>
     </main>
+    </template>
+    <el-dialog v-model="adminDialog" title="新增管理员" width="520px"><el-input v-model="adminKeyword" placeholder="输入姓名、花名或真实姓名" clearable @keyup.enter="searchCandidates"><template #append><el-button @click="searchCandidates">搜索</el-button></template></el-input><div class="candidate-list"><button v-for="item in candidates" :key="item.casdoorUserId" class="candidate-item" :class="{ selected: selectedCandidate?.casdoorUserId === item.casdoorUserId }" type="button" @click="selectedCandidate = item"><strong>{{ item.displayName || item.username }}</strong><span>{{ item.username }} · {{ item.email || '无邮箱' }}</span></button></div><template #footer><el-button @click="adminDialog = false">取消</el-button><el-button type="primary" :disabled="!selectedCandidate" @click="saveAdmin">保存</el-button></template></el-dialog>
 
     <el-drawer v-model="detailVisible" class="detail-drawer" size="min(620px, 100%)" :show-close="false">
       <template #header>

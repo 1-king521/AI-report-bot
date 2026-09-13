@@ -1,0 +1,9 @@
+package com.company.aireportbot.controller;
+import com.company.aireportbot.entity.AdminUser; import com.company.aireportbot.service.AdminAuthService; import com.company.aireportbot.config.AppProperties; import jakarta.servlet.http.*; import org.springframework.http.*; import org.springframework.web.bind.annotation.*; import java.util.*; import java.util.UUID;
+@RestController @RequestMapping("/api/auth") public class AuthController {
+ private final AdminAuthService auth; private final AppProperties app; public AuthController(AdminAuthService auth, AppProperties app){this.auth=auth;this.app=app;}
+ @GetMapping("/login") public void login(HttpSession session,HttpServletResponse response)throws Exception{String state=UUID.randomUUID().toString();session.setAttribute("oauthState",state);response.sendRedirect(auth.authorizationUrl(state));}
+ @GetMapping("/callback") public void callback(@RequestParam String code,@RequestParam(required=false) String state,HttpSession session,HttpServletResponse response)throws Exception{if(state==null||!state.equals(session.getAttribute("oauthState"))){response.sendError(401,"Invalid OAuth state");return;} try{AdminUser user=auth.authenticate(code);auth.establish(session,user);response.sendRedirect(app.getFrontendUrl());}catch(SecurityException e){response.sendError(403,e.getMessage());}}
+ @GetMapping("/me") public ResponseEntity<?> me(HttpSession session){return auth.current(session).map(u->ResponseEntity.ok(Map.of("id",u.getCasdoorUserId(),"username",u.getUsername(),"displayName",u.getDisplayName()==null?u.getUsername():u.getDisplayName(),"email",u.getEmail()==null?"":u.getEmail()))).orElseGet(()->ResponseEntity.status(401).build());}
+ @PostMapping("/logout") public ResponseEntity<Void> logout(HttpSession session){session.invalidate();return ResponseEntity.noContent().build();}
+}

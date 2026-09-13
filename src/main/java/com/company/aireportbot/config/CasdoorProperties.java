@@ -13,6 +13,7 @@ public class CasdoorProperties {
     private String clientSecret = "";
     private int pageSize = 100;
     private Duration timeout = Duration.ofSeconds(15);
+    private String redirectUri = "http://localhost:8081/api/auth/callback";
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -28,4 +29,6 @@ public class CasdoorProperties {
     public void setPageSize(int pageSize) { this.pageSize = pageSize; }
     public Duration getTimeout() { return timeout; }
     public void setTimeout(Duration timeout) { this.timeout = timeout; }
+    public String getRedirectUri() { return redirectUri; }
+    public void setRedirectUri(String redirectUri) { this.redirectUri = redirectUri; }
 }

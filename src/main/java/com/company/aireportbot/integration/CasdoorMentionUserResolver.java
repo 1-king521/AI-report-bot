@@ -70,6 +70,24 @@ public class CasdoorMentionUserResolver implements MentionUserResolver {
         }
     }
 
+    public List<JsonNode> searchUsers(String keyword) {
+        if (!properties.isEnabled() || !StringUtils.hasText(keyword)) return List.of();
+        Map<String, JsonNode> unique = new java.util.LinkedHashMap<>();
+        for (String field : List.of("displayName", "tag", "realName")) {
+            JsonNode response = restClient.get().uri(builder -> builder.path("/api/get-users")
+                    .queryParam("owner", properties.getOrganization()).queryParam("p", 1)
+                    .queryParam("pageSize", Math.min(properties.getPageSize(), 20))
+                    .queryParam("field", field).queryParam("value", keyword.trim()).build())
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken()).retrieve().body(JsonNode.class);
+            JsonNode data = response == null ? null : response.path("data");
+            if (data != null && data.isArray()) for (JsonNode user : data) {
+                String id = user.path("id").asText();
+                if (StringUtils.hasText(id)) unique.putIfAbsent(id, user);
+            }
+        }
+        return new ArrayList<>(unique.values());
+    }
+
     private List<Query> queriesFor(ParsedMention mention) {
         List<Query> queries = new ArrayList<>();
         Set<String> unique = new LinkedHashSet<>();
